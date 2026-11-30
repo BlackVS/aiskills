@@ -9,6 +9,26 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+## [1.49.2] - 2026-11-30
+
+One fix for hands sites: a review that fails because the API key reached its
+usage limit says so, with the date access returns when the provider names
+it, instead of sending the operator to the profile's model and effort (#165). The README's note on
+`~/.config/opencode` moves to where the path is first used (#164).
+
+**After the release, on a machine with the skill set installed:** nothing to
+do. The skills, the prompts and the review-gates block are the ones of
+1.49.1. Running the installer again refreshes each `.ai-skills.json` and
+installs the same skill content.
+
+**After the release, on a site of the external reviewer:** follow the 1.49.2
+row of `consumers/openhands-review-hook/UPDATING.md`: deploy
+`review_runner.py`, then restart `review-hook` and `github-review-poller`
+while idle. The prompt template and the skill the reviewer follows are
+unchanged, so the "Every release" steps change only the release they name.
+To see that it took effect: `cmp` of the deployed `review_runner.py`
+against the release's prints nothing.
+
 ### Fixed
 
 - hands: a review that fails because the API key reached the usage limit set
@@ -17,7 +37,7 @@ content fixes inside existing skills. The current version is in `VERSION`.
   wait. It used to say that the model rejected the request as configured and
   to check the profile's model and effort, because the platform classifies
   that answer as a settings problem. Deploy `review_runner.py`
-  (`consumers/openhands-review-hook/UPDATING.md`, row Unreleased).
+  (`consumers/openhands-review-hook/UPDATING.md`, row 1.49.2).
 
 - README: the note that `~/.config/opencode` stands for
   `$XDG_CONFIG_HOME/opencode` when `XDG_CONFIG_HOME` is set now comes right
