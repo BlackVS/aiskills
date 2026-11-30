@@ -16,7 +16,7 @@ import review_control
 import review_policy
 from review_control import Handler
 from review_runner import ForgeStatus, contact_error
-from review_runner import Runner, RunStore, limit_error, login_error, limit_finish, valid_review, config_error, recovered_head, switched, next_page, abbreviated_review, NOTE_SETTLE
+from review_runner import Runner, RunStore, limit_error, login_error, usage_limit_error, limit_finish, valid_review, config_error, recovered_head, switched, next_page, abbreviated_review, NOTE_SETTLE
 
 HEAD = 'a' * 40
 QUOTA = {'items': [{'kind': 'ConversationErrorEvent', 'code': 'ACPPromptError',
@@ -1733,6 +1733,27 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(config_error(by_time), 'LLMBadRequestError')
         starts, labels, failures = self.execute(quota=False, error_events=stale)
         self.assertEqual(len(starts), 1); self.assertIn('entered error state', failures[-1][2]); self.assertNotIn('rejected', failures[-1][2])
+
+    def test_an_api_key_usage_limit_is_named_as_such_not_as_a_configuration(self):
+        # as a hands site recorded it on 2026-11-30: the platform calls it a settings problem
+        detail = ('litellm.BadRequestError: AnthropicException - b' + chr(39) + '{"type":"error","error":{"type":"invalid_request_error",'
+                  '"message":"You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC."},'
+                  '"request_id":"req_0123"}' + chr(39))
+        spent = {'items': [{'kind': 'ConversationErrorEvent', 'code': 'LLMBadRequestError', 'detail': detail,
+                            'classification': {'kind': 'config', 'retryable': False, 'user_action': 'settings'}}]}
+        self.assertIn('access returns on 2026-12-01 at 00:00 UTC', usage_limit_error(spent))
+        starts, labels, failures = self.execute(quota=False, error_events=spent)
+        self.assertEqual(len(starts), 1); self.assertFalse(labels)
+        reason = failures[-1][2]
+        self.assertIn('the API key has reached the usage limit set for it (access returns on 2026-12-01 at 00:00 UTC)', reason)
+        self.assertIn("raise the limit in the provider's console or wait", reason)
+        self.assertNotIn('rejected the request as configured', reason); self.assertNotIn('model and effort', reason)
+        self.assertNotIn('req_0123', reason); self.assertNotIn('AnthropicException', reason)  # no other provider text
+        # without the date the reason still names the limit; a different terminal error does not count
+        undated = {'items': [dict(spent['items'][0], detail='You have reached your specified API usage limits.')]}
+        self.assertNotIn('access returns', usage_limit_error(undated))
+        self.assertIsNone(usage_limit_error({'items': [{'kind': 'ConversationErrorEvent', 'code': 'OtherError'}] + spent['items']}))
+        self.assertIsNone(usage_limit_error({'items': [{'kind': 'ConversationErrorEvent', 'code': 'LLMBadRequestError', 'detail': 'Upstream API error: 400'}]}))
 
     def test_an_account_login_failure_names_the_login_and_the_fix(self):
         error = lambda code, detail, kind, stamp=None: dict({'kind': 'ConversationErrorEvent', 'code': code, 'detail': detail,

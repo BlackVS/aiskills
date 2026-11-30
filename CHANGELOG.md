@@ -11,6 +11,14 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ### Fixed
 
+- hands: a review that fails because the API key reached the usage limit set
+  for it in the provider's console says so, with the date access returns
+  when the provider names it, and tells the operator to raise the limit or
+  wait. It used to say that the model rejected the request as configured and
+  to check the profile's model and effort, because the platform classifies
+  that answer as a settings problem. Deploy `review_runner.py`
+  (`consumers/openhands-review-hook/UPDATING.md`, row Unreleased).
+
 - README: the note that `~/.config/opencode` stands for
   `$XDG_CONFIG_HOME/opencode` when `XDG_CONFIG_HOME` is set now comes right
   after the clients table, where the path is first used; it was in the
