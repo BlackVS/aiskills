@@ -18,9 +18,8 @@ it, instead of sending the operator to the profile's model and effort (#165). Th
 
 **After the release, on a machine with the skill set installed:** nothing to
 do. The skills, the prompts and the review-gates block are the ones of
-1.49.1. Running the installer again refreshes each `.ai-skills.json`
-(the version, commit and archive checksum of 1.49.2, and the time of the
-install) and installs the same skill content.
+1.49.1. Running the installer again refreshes each `.ai-skills.json` and
+installs the same skill content.
 
 **After the release, on a site of the external reviewer:** follow the 1.49.2
 row of `consumers/openhands-review-hook/UPDATING.md`: deploy
