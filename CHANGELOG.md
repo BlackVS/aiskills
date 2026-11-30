@@ -12,14 +12,15 @@ content fixes inside existing skills. The current version is in `VERSION`.
 ## [1.49.2] - 2026-11-30
 
 One fix for hands sites: a review that fails because the API key reached its
-usage limit says so, with the date access returns, instead of sending the
-operator to the profile's model and effort (#165). The README's note on
+usage limit says so, with the date access returns when the provider names
+it, instead of sending the operator to the profile's model and effort (#165). The README's note on
 `~/.config/opencode` moves to where the path is first used (#164).
 
 **After the release, on a machine with the skill set installed:** nothing to
 do. The skills, the prompts and the review-gates block are the ones of
-1.49.1; running the installer again only moves the version in each
-`.ai-skills.json` to 1.49.2.
+1.49.1. Running the installer again refreshes each `.ai-skills.json`
+(version 1.49.2, the release's commit, the time of the install) and
+installs the same skill content.
 
 **After the release, on a site of the external reviewer:** follow the 1.49.2
 row of `consumers/openhands-review-hook/UPDATING.md`: deploy
