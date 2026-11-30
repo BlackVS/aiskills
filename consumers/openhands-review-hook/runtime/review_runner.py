@@ -85,6 +85,29 @@ def config_error(events):
     return None
 
 
+# Anthropic's answer when an API key reaches the usage limit set for it in the Console. The
+# platform classifies it as a settings problem (`LLMBadRequestError`, kind `config`), which it is not.
+USAGE_LIMIT_TEXT = re.compile(r'reached your specified API usage limits', re.I)
+USAGE_LIMIT_UNTIL = re.compile(r'regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC')
+
+
+def usage_limit_error(events):
+    """The provider refused the request because the API key reached its own usage limit.
+    Returns None, or the reason for the pull request: fixed text, plus the date and time
+    access returns when the provider names them (digits only; no other provider text)."""
+    for event in newest_first(events):
+        if event.get('kind') != 'ConversationErrorEvent':
+            continue
+        detail = event.get('detail') or ''
+        if not USAGE_LIMIT_TEXT.search(detail):
+            return None  # only the terminal error counts
+        until = USAGE_LIMIT_UNTIL.search(detail)
+        return ('the provider refused the request: the API key has reached the usage limit set for it'
+                + (f' (access returns on {until.group(1)} at {until.group(2)} UTC)' if until else '')
+                + "; raise the limit in the provider's console or wait, then re-add the label")
+    return None
+
+
 def limit_error(events):
     """Recognize terminal quota/rate-limit events, not proof of exhausted credits.
 
@@ -889,8 +912,10 @@ class Runner:
                 login = not limited and login_error(events)
                 if login:
                     self.log(f'review account login failure: {repo}#{num} profile={start} conversation={conv_id}')
-                rejected = None if limited or login else config_error(events)
+                usage = None if limited or login else usage_limit_error(events)
+                rejected = None if limited or login or usage else config_error(events)
                 reason = ('quota or rate limit reached' if limited
+                          else usage if usage
                           else f'the account agent of profile `{start}` could not authenticate: its login on the hands host '
                                'has ended or cannot be read; log in to that account again there, then re-add the label' if login
                           else f'the model rejected the request as configured (code {rejected}); check the profile model and effort in Auto Reviews, effort support is model-specific' if rejected
