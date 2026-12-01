@@ -9,6 +9,18 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Added
+
+- forge-gates: an entry of `post-review --deny-file` can match as a whole
+  word. A line starting with `=` is a whole-word entry, matched as the
+  private-word file matches, so a short entry no longer refuses an
+  ordinary word that contains it (a five-letter entry refused a review
+  for the word "administrator"). An unmarked entry still matches anywhere,
+  as released, so no existing deny file matches less on upgrade; a line
+  starting with `\=` is a fragment that begins with `=`. A refusal now
+  says whether a fragment entry or a whole-word entry matched, still
+  without the entry or the line.
+
 ## [1.49.2] - 2026-11-30
 
 One fix for hands sites: a review that fails because the API key reached its

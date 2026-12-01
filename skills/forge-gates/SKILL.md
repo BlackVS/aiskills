@@ -272,11 +272,18 @@ with the `line` it failed on:
   is not listed in the private-hosts file; with no word file, or for a private
   host, the check passes with a `note` that says which. Only the line number
   is reported, never the word or the line.
-- `deny_file`: no entry of `--deny-file` appears, matched as text in any case
-  (one entry per line; blank lines and `#` lines are skipped). Unlike the
-  word file it matches inside a longer word, so a token prefix or a fragment
-  of a host still matches; it has no `!` lines. It adds to the word file,
-  applies on a private host too, and its entries are never printed.
+- `deny_file`: no entry of `--deny-file` appears (one entry per line; blank
+  lines and `#` lines are skipped; it has no `!` lines). An entry is a
+  fragment: matched as text in any case, also inside a longer word, so a
+  token prefix or a fragment of a host still matches. A line starting with
+  `=` is a whole-word entry instead, matched as the word file matches (see
+  "Private words": `_` counts as a letter, and only ASCII letters and digits
+  bound a word), for a short entry that would otherwise refuse ordinary
+  words that contain it. A line starting with `\=` is a fragment that
+  begins with `=`. A refusal says whether a fragment entry or a whole-word
+  entry matched, so the author knows whether a longer word can be the
+  cause; it adds to the word file, applies on a private host too, and never
+  shows an entry or the line.
 - `size`: at most 65536 characters.
 - `state`: the pull request is open. A review posted after the merge is
   ignored by the delivery check, so it is refused.
@@ -429,8 +436,9 @@ sentence that uses one is refused.
 
 The word file does not catch a word inside a longer word: that keeps it
 from refusing ordinary text that merely contains an entry. `post-review
---deny-file` keeps its released substring matching instead, for entries
-such as a token prefix that are meant to match inside longer text.
+--deny-file` keeps its released substring matching for an unmarked entry,
+for entries such as a token prefix that are meant to match inside longer
+text; an entry there that starts with `=` matches as a whole word, as here.
 
 **No output ever holds a word, nor the line it stands in.** A hit is reported
 by commit and place: `message line N`, `<path>:<line>`, or `path #N` when the
