@@ -1733,10 +1733,6 @@ class MissingSibling(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DenyFileEntries(unittest.TestCase):
     """How post-review's --deny-file matches: invented entries only."""
 
@@ -1771,8 +1767,24 @@ class DenyFileEntries(unittest.TestCase):
     def test_comments_blank_lines_and_a_bare_mark_are_no_entry(self):
         self.assertEqual(fg.DenyFile("# plumb\n\n=\n  =  \n").lines("plumb ="), [])
 
+    def test_the_four_case_folded_characters_bound_a_word_too(self):
+        """whole() is compiled with re.I, so its neighbour class matches these by case folding."""
+        for ch in ("\u0130", "\u0131", "\u017f", "\u212a"):
+            with self.subTest(ch=hex(ord(ch))):
+                self.assertFalse(self.hits("=plumb\n", "plumb" + ch))
+                self.assertFalse(self.hits("=plumb\n", ch + "plumb"))
+        self.assertTrue(self.hits("=plumb\n", "plumb\u00e9"))  # another non-ASCII letter does not bound
+
+    def test_an_entry_released_with_a_leading_equals_stays_a_fragment_when_escaped(self):
+        self.assertFalse(self.hits("=plumb\n", "label=plumbing"))
+        self.assertTrue(self.hits("\\=plumb\n", "label=plumbing"))
+        self.assertTrue(self.hits("\\=\n", "a=b"))
+
     def test_the_refusal_names_the_kinds_never_the_entry(self):
         deny = fg.DenyFile("=plumb\nqux\n")
         self.assertEqual(deny.what("plumb and quxes"),
                          "a fragment entry, which may match inside a longer word and a whole-word entry of the deny file")
         self.assertNotIn("plumb", deny.what("plumb"))
+
+if __name__ == "__main__":
+    unittest.main()

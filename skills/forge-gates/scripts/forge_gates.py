@@ -793,9 +793,11 @@ def review_checks(text, header, verdict_re, deny):
             checks.append({"name": name, "status": "passed", "note": what})
             continue
         denied = words.lines(text)
+        if not denied:
+            check(name)
+            continue
         held = words.what(text) if isinstance(words, DenyFile) else f"an entry of the {what}"
-        check(name, denied and f"the text holds {held} (neither the entry nor the line is shown)",
-              denied[0] if denied else None)
+        check(name, f"the text holds {held} (neither the entry nor the line is shown)", denied[0])
     check("size", len(text) > MAX_BODY and f"longer than {MAX_BODY} characters")
     return checks, sha
 

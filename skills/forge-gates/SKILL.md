@@ -277,10 +277,12 @@ with the `line` it failed on:
   fragment: matched as text in any case, also inside a longer word, so a
   token prefix or a fragment of a host still matches. A line starting with
   `=` is a whole-word entry instead, matched as the word file matches (see
-  "Private words": `_` counts as a letter, and only ASCII letters and digits
-  bound a word), for a short entry that would otherwise refuse ordinary
+  "Private words": `_` counts as a letter, and only ASCII letters and
+  digits and four characters equal to one of them in another case bound a
+  word), for a short entry that would otherwise refuse ordinary
   words that contain it. A line starting with `\=` is a fragment that
-  begins with `=`. A refusal says whether a fragment entry or a whole-word
+  begins with `=`; an entry that began with `=` before this rule is
+  written that way to stay a fragment. A refusal says whether a fragment entry or a whole-word
   entry matched, so the author knows whether a longer word can be the
   cause; it adds to the word file, applies on a private host too, and never
   shows an entry or the line.
@@ -427,7 +429,9 @@ allowed literal: a match that lies wholly inside it is no hit. That suits a
 reviewer's public attribution link whose host shares a private name. An
 entry is matched literally (never as a regular expression), in any case, as
 a whole word: at an edge of the entry that is an ASCII letter, a digit or
-`_`, the neighbouring character may not be one of those. So `group-<word>`,
+`_`, the neighbouring character may not be one of those, nor one of the
+four characters that equal one of them in another case (`İ`, `ı`, `ſ`
+and the Kelvin sign, U+212A). So `group-<word>`,
 `<word>/cli` and `"<word>"` match, while a longer word that merely contains
 the entry does not. An edge that is punctuation is not bounded: an entry
 `<dir>/` matches `<dir>/sub/file`, and an entry `.<domain>` matches
