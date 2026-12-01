@@ -793,8 +793,11 @@ def review_checks(text, header, verdict_re, deny):
             checks.append({"name": name, "status": "passed", "note": what})
             continue
         denied = words.lines(text)
-        check(name, denied and f"the text holds an entry of the {what} (neither the entry nor the line is shown)",
-              denied[0] if denied else None)
+        if not denied:
+            check(name)
+            continue
+        held = words.what(text) if isinstance(words, DenyFile) else f"an entry of the {what}"
+        check(name, f"the text holds {held} (neither the entry nor the line is shown)", denied[0])
     check("size", len(text) > MAX_BODY and f"longer than {MAX_BODY} characters")
     return checks, sha
 
@@ -850,15 +853,38 @@ def review_denies(args, env, api_base):
 
 
 class DenyFile:
-    """post-review's --deny-file as released: one entry per line (blank and # lines skipped),
-    matched as a substring in any case, so a token prefix or a host fragment still matches."""
+    """post-review's --deny-file: one entry per line, blank and # lines skipped. An entry is a
+    fragment, matched as a substring in any case as released, so a token prefix or a host fragment
+    still matches. A line starting with = is a whole-word entry, matched as the word file is
+    (whole()). A line starting with \\= is a fragment that begins with =."""
+
+    FRAGMENT, WORD = "a fragment entry, which may match inside a longer word", "a whole-word entry"
 
     def __init__(self, text):
-        self.entries = [line.strip().lower() for line in text.splitlines()
-                        if line.strip() and not line.lstrip().startswith("#")]
+        self.entries, words = [], []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("="):
+                if line[1:].strip():
+                    words.append(line[1:].strip())
+            else:
+                self.entries.append((line[1:] if line.startswith("\\=") else line).lower())
+        self.words = Words(words)
+
+    def kinds(self, line):
+        """Which kinds of entry LINE holds: a subset of (FRAGMENT, WORD), in that order."""
+        return [k for k, hit in ((self.FRAGMENT, any(e in line.lower() for e in self.entries)),
+                                 (self.WORD, self.words.hit(line))) if hit]
 
     def lines(self, text):
-        return [i + 1 for i, line in enumerate(text.splitlines()) if any(e in line.lower() for e in self.entries)]
+        return [i + 1 for i, line in enumerate(text.splitlines()) if self.kinds(line)]
+
+    def what(self, text):
+        """The refusal's words for TEXT's hits: the kinds of entry, never the entry or the line."""
+        found = [k for k in (self.FRAGMENT, self.WORD) if any(k in self.kinds(l) for l in text.splitlines())]
+        return " and ".join(found) + " of the deny file"
 
 
 def post_review(args, env, api_base, forge, kind, owner, repo, number, token, opener):

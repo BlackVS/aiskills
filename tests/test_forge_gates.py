@@ -1153,6 +1153,19 @@ class PostContract(Gates):
                 code, doc = self.post(local_review() + text, "--deny-file", str(deny))
                 self.assertEqual((code, self.failed(doc)), (3, {"deny_file": 17}))
 
+    def test_a_marked_deny_entry_matches_a_whole_word_and_the_refusal_says_which_kind(self):
+        deny = self.tmp / "deny"
+        deny.write_text("=Brindle\nqux-frag\n", encoding="utf-8")
+        code, doc = self.post(local_review() + "Filed by brindle.\n", "--deny-file", str(deny))
+        self.assertEqual((code, self.failed(doc)), (3, {"deny_file": 17}))
+        detail = self.check(doc, "deny_file")["detail"]
+        self.assertIn("a whole-word entry of the deny file", detail)
+        self.assertNotIn("fragment", detail)
+        self.assertNotIn("brindle", json.dumps(doc).lower())
+        self.assertEqual(self.post(local_review() + "Brindled cats.\n", "--deny-file", str(deny))[0], 0)
+        code, doc = self.post(local_review() + "Seen at qux-fragments.\n", "--deny-file", str(deny))
+        self.assertIn("a fragment entry, which may match inside a longer word", self.check(doc, "deny_file")["detail"])
+
     def private_words_env(self, hosts=""):
         words, hosts_file = self.tmp / "private-words", self.tmp / "private-hosts"
         words.write_text("Zorbex\nvexhub\n!hands.vexhub.example\n", encoding="utf-8")
@@ -1719,6 +1732,59 @@ class MissingSibling(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+
+class DenyFileEntries(unittest.TestCase):
+    """How post-review's --deny-file matches: invented entries only."""
+
+    def hits(self, deny, text):
+        return fg.DenyFile(deny).lines(text) != []
+
+    def test_a_marked_entry_does_not_match_inside_a_longer_word(self):
+        for text in ("a plumber", "plumbings", "unplumb", "plumb_line", "plumb2"):
+            with self.subTest(text=text):
+                self.assertFalse(self.hits("=plumb\n", text))
+
+    def test_a_marked_entry_matches_as_a_word(self):
+        for text in ("plumb at the start", "at the end plumb", "(plumb)", "plumb.", "PLUMB in capitals",
+                     "the path docs/plumb/notes.md", "https://example.org/plumb/page", "group-plumb",
+                     "a\nplumb\nb"):
+            with self.subTest(text=text):
+                self.assertTrue(self.hits("=plumb\n", text))
+
+    def test_a_marked_entry_with_separators_matches_as_a_whole(self):
+        self.assertTrue(self.hits("=bay.example\n", "seen on git.bay.example today"))
+        self.assertTrue(self.hits("=cfg/keys/\n", "under cfg/keys/a.pem"))
+        self.assertFalse(self.hits("=bay.example\n", "seen on bay.examples"))
+
+    def test_an_unmarked_entry_still_matches_inside_a_longer_word(self):
+        self.assertTrue(self.hits("plumb\n", "an unplumbed pipe"))
+        self.assertTrue(self.hits("tk_\n", "tk_abc123"))
+
+    def test_an_escaped_mark_is_a_fragment_that_begins_with_it(self):
+        self.assertTrue(self.hits("\\=val\n", "key=values"))
+        self.assertFalse(self.hits("\\=val\n", "a val here"))
+
+    def test_comments_blank_lines_and_a_bare_mark_are_no_entry(self):
+        self.assertEqual(fg.DenyFile("# plumb\n\n=\n  =  \n").lines("plumb ="), [])
+
+    def test_the_four_case_folded_characters_bound_a_word_too(self):
+        """whole() is compiled with re.I, so its neighbour class matches these by case folding."""
+        for ch in ("\u0130", "\u0131", "\u017f", "\u212a"):
+            with self.subTest(ch=hex(ord(ch))):
+                self.assertFalse(self.hits("=plumb\n", "plumb" + ch))
+                self.assertFalse(self.hits("=plumb\n", ch + "plumb"))
+        self.assertTrue(self.hits("=plumb\n", "plumb\u00e9"))  # another non-ASCII letter does not bound
+
+    def test_an_entry_released_with_a_leading_equals_stays_a_fragment_when_escaped(self):
+        self.assertFalse(self.hits("=plumb\n", "label=plumbing"))
+        self.assertTrue(self.hits("\\=plumb\n", "label=plumbing"))
+        self.assertTrue(self.hits("\\=\n", "a=b"))
+
+    def test_the_refusal_names_the_kinds_never_the_entry(self):
+        deny = fg.DenyFile("=plumb\nqux\n")
+        self.assertEqual(deny.what("plumb and quxes"),
+                         "a fragment entry, which may match inside a longer word and a whole-word entry of the deny file")
+        self.assertNotIn("plumb", deny.what("plumb"))
 
 if __name__ == "__main__":
     unittest.main()
