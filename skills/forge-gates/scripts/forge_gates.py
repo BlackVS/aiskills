@@ -300,7 +300,24 @@ def ci_gate(args, forge, kind, pr):
 # reported, is strict: unquoted, at the start of a line, and not inside a closed fenced block. Each
 # pattern is read in linear time on a long line that does not match.
 PLAIN_MARKERS = r"^[ \t]*(?:[-*+][ \t]+)?(?:(?:\*\*|__)[ \t]*)?"
-OWNER_RISK = re.compile(r"^[\W\d_]*OWNER-RISK:")  # lenient: a false match only asks for a person's merge
+
+
+class FirstWord:
+    """A line whose first word is TOKEN: every character before the first letter (in any script) is
+    skipped. Not a regular expression, because Python's has no class for "not a letter", and every
+    class short of it left some number or mark (a circled digit, say) able to hide the line."""
+
+    def __init__(self, token):
+        self.pattern = token
+
+    def match(self, line):
+        for i, ch in enumerate(line):
+            if ch.isalpha():
+                return line.startswith(self.pattern, i) or None
+        return None
+
+
+OWNER_RISK = FirstWord("OWNER-RISK:")  # lenient: a false match only asks for a person's merge
 OWNER_ROUNDS = re.compile(PLAIN_MARKERS + r"OWNER-ROUNDS:")  # strict: a quote of someone's line is not the line
 ROUNDS_FORM = re.compile(r"(?:\*\*|__)?[ \t]*(\d{1,9})[ \t]+for[ \t]+(\S.*)")  # what follows the marker, whole
 FENCE = re.compile(r"^(?:[ \t]*>)*[ \t]{0,3}(`{3,}|~{3,})(.*)$")
@@ -362,16 +379,19 @@ def unreadable_comments(items, kind):
     creation time that is not a time (ordered as the oldest), no author (not allowed by an author
     list), or on GitHub no author association (not trusted). The reviews check is then pending. A
     formal review is never counted, so its fields are not read here."""
+    def readable(v):
+        return isinstance(v, str) and bool(v.strip())
+
     for c in items:
         if c.get("formal"):
             continue
-        if not (isinstance(c.get("body"), str) and c["body"].strip()):
+        if not readable(c.get("body")):
             return "a comment came without its text"
-        if not (isinstance(c.get("created_at"), str) and vd.when(c["created_at"])):
+        if not (readable(c.get("created_at")) and vd.when(c["created_at"])):
             return "a comment came without a readable creation time"
-        if vd.text(c.get("author")) is None:
+        if not readable(c.get("author")):
             return "a comment came without its author"
-        if kind == "github" and vd.text(c.get("association")) is None:
+        if kind == "github" and not readable(c.get("association")):
             return "a comment came without its author association"
     return None
 

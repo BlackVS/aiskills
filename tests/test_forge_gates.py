@@ -1338,6 +1338,8 @@ class OwnerLinesContract(Gates):
                            ("heading", "### " + RISK), ("numbered item", "1. " + RISK), ("numbered in a quote", "> 12) " + RISK),
                            ("nested numbered items", "1. 1. OWNER-RISK: the saved index is stale"),
                            ("mixed nesting", "> 2) - 1. " + RISK), ("a date before it", "2026-12-02 " + RISK),
+                           ("a circled digit", "\u2460 OWNER-RISK: the saved index is stale"),
+                           ("a Roman numeral", "\u2163. " + RISK), ("a full-width digit", "\uff13. " + RISK),
                            ("single-mark emphasis", "*OWNER-RISK:* the state"), ("code span at the start", "`OWNER-RISK: <state>` the form"),
                            ("unclosed fence", "```\n" + RISK),
                            ("a closing line with text does not close", "```\nx\n``` not a close\n" + RISK)]:
@@ -1411,9 +1413,12 @@ class OwnerLinesContract(Gates):
         cases = [("no creation time", lambda c: c.update(created_at=None)),
                  ("an empty creation time", lambda c: c.update(created_at="")),
                  ("a creation time that is not a time", lambda c: c.update(created_at="yesterday")),
-                 ("no author", lambda c: c.update(author=None) if self.forge == "gitlab" else c.update(user=None))]
+                 ("no author", lambda c: c.update(author=None) if self.forge == "gitlab" else c.update(user=None)),
+                 ("a blank author", lambda c: c.update(author={"username": " "}) if self.forge == "gitlab"
+                  else c.update(user={"login": " "}))]
         if self.forge == "github":
-            cases.append(("no author association", lambda c: c.pop("author_association")))
+            cases += [("no author association", lambda c: c.pop("author_association")),
+                      ("a blank author association", lambda c: c.update(author_association=" "))]
         for name, spoil in cases:
             with self.subTest(name):
                 c = self.comment(with_line(review("example-bot", HEAD), RISK), minutes=-5)
