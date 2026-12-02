@@ -5,7 +5,7 @@ was run.
 
 Run: python3 -m unittest tests/test_forge_gates.py
 """
-import base64, datetime, http.client, io, json, socket, pathlib, shutil, subprocess, sys, tempfile, unittest, urllib.error, urllib.parse
+import base64, datetime, http.client, io, json, socket, pathlib, shutil, subprocess, sys, tempfile, unittest, unittest.mock, urllib.error, urllib.parse
 
 from tests.test_install import ROOT
 from tests import test_verify_delivery as tvd  # the module, so its test cases are not collected twice here
@@ -1210,6 +1210,220 @@ class PostContract(Gates):
         self.assertEqual(code, 4)
         self.assertIn("may or may not have been posted", doc["error"]["message"])
         self.assertEqual(len(self.posts()), 1, "a write is never retried")
+
+
+RISK = "OWNER-RISK: a stopped write leaves the index stale until the next start CHANGELOG: An interrupted write may leave the index stale."
+ROUNDS = "OWNER-ROUNDS: 2 for a stopped write leaves the index stale"
+CONTROL = "OWNER-RISK: a second unsafe state, in the counted local review CHANGELOG: A second sentence."
+
+
+def with_line(body, line, before="\nRISK\nLOW\n"):
+    """A review BODY with LINE added after its RISK section."""
+    return body + line + "\n" if body.endswith(before) else body + "\n" + line + "\n"
+
+
+class OwnerLinesContract(Gates):
+    """gates reads the owner's lines of the review rule: OWNER-RISK: in a counted review makes the
+    answer ready for a person's merge only (exit 5); OWNER-ROUNDS: lines are reported, never a
+    verdict. Every case here fails on 1.49.2, which reads neither line."""
+
+    def risk_on_external(self, line=RISK):
+        c = self.external_at_head()
+        c["body"] = with_line(c["body"], line)
+        self.publish_comments()
+        return c
+
+    def control(self):
+        """The control of a case where a line must not count: the counted local review carries a line
+        of its own, so the answer is exit 5 with that line alone (and 1.49.2, which reads no line,
+        fails the case)."""
+        c = self.comments[1]
+        if CONTROL not in c["body"]:
+            c["body"] = with_line(c["body"], CONTROL)
+        self.publish_comments()
+
+    def assert_control_only(self, code, doc):
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"), json.dumps(doc, indent=1))
+        self.assertEqual([(r["review"], r["line"]) for r in doc["owner_risk"]], [("local", CONTROL)])
+
+    def guide_file(self, text, status=200):
+        path = ".agents/skills/custom-codereview-guide/SKILL.md"
+        route = (f"{self.repo}/repository/files/{urllib.parse.quote(path, safe='')}?ref=main" if self.forge == "gitlab"
+                 else f"{self.repo}/contents/{path}?ref=main")
+        body = {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64"} if status == 200 else {}
+        self.fake.set(route, body, status)
+
+    def guide_reads(self):
+        return [r for r in self.fake.requests if "custom-codereview-guide" in r["url"]]
+
+    # ---- OWNER-RISK:
+    def test_a_counted_review_with_the_risk_line_is_ready_for_a_persons_merge_only(self):
+        c = self.risk_on_external()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], doc["ready"]), (5, "person_merge_only", False), json.dumps(doc, indent=1))
+        self.assertEqual([c_["status"] for c_ in doc["checks"]], ["passed"] * 4, "every check passed")
+        self.assertEqual(doc["owner_risk"], [{"review": "external", "url": self.review_of(doc)["url"],
+                                              "author": "maintainer", "line": RISK}])
+        first = self.output.strip().splitlines()[-1]
+        self.assertTrue(first.startswith(f"gates: ready for a person's merge only at {HEAD}"), first)
+        self.assertIn("OWNER-RISK in review external", first)
+
+    def test_the_local_review_counts_as_well(self):
+        c = self.comments[1]
+        c["body"] = with_line(c["body"], RISK)
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, [r["review"] for r in doc["owner_risk"]]), (5, ["local"]))
+
+    def test_the_risk_line_in_a_review_carried_over_a_base_only_update(self):
+        self.external_at_head()["body"] = with_line(review("example-bot", OLD), RISK)
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.review_of(doc).get("carried_from")), (5, "person_merge_only", OLD))
+
+    def test_the_risk_line_in_a_stale_review_does_not_count(self):
+        self.external_at_head()["body"] = with_line(review("example-bot", OLD), RISK)
+        self.publish_comments()
+        self.set_diff(OLD, OTHER_DIFF)
+        self.control()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.review_of(doc)["status"]), (3, "not_ready", "stale"))
+        self.assertEqual([r["line"] for r in doc["owner_risk"]], [CONTROL], "reported, from the counted review only")
+
+    def test_the_risk_line_of_an_untrusted_author_does_not_count(self):
+        self.comment(with_line(review("example-bot", HEAD), RISK), author="stranger", minutes=-5, association="NONE")
+        self.control()
+        self.assert_control_only(*self.gates())
+
+    def test_the_risk_line_in_a_comment_that_is_not_a_review_does_not_count(self):
+        self.comment("Noting for the owner:\n\n" + RISK + "\n", minutes=-5)
+        self.comment("> " + RISK + "\n\nQuoting the line above.\n", author="stranger", minutes=-4, association="NONE")
+        self.control()
+        self.assert_control_only(*self.gates())
+
+    def test_a_newer_review_of_the_head_without_the_line_replaces_one_with_it(self):
+        self.risk_on_external()
+        self.comment(review("example-bot", HEAD), minutes=-5)
+        self.control()
+        self.assert_control_only(*self.gates())
+
+    def test_the_token_in_a_sentence_a_code_span_or_a_closed_fence_is_not_the_line(self):
+        for name, text in [("mid-sentence", "The rule says that an OWNER-RISK: line asks for a person's merge."),
+                           ("code span", "`OWNER-RISK: <state>` is the line's form."),
+                           ("closed fence", "```\n" + RISK + "\n```"),
+                           ("closed tilde fence in a quote", "> ~~~~\n> " + RISK + "\n> ~~~~")]:
+            with self.subTest(name):
+                self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
+                self.control()
+                self.assert_control_only(*self.gates())
+
+    def test_the_markers_before_the_line_and_an_unclosed_fence_do_not_hide_it(self):
+        for name, text in [("quoted", "> " + RISK), ("bullet", "- " + RISK), ("bold", "**OWNER-RISK:** the state"),
+                           ("unclosed fence", "```\n" + RISK),
+                           ("a closing line with text does not close", "```\nx\n``` not a close\n" + RISK)]:
+            with self.subTest(name):
+                self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
+                self.publish_comments()
+                code, doc = self.gates()
+                self.assertEqual((code, doc["status"]), (5, "person_merge_only"), name)
+
+    def test_the_risk_line_never_loosens_another_answer(self):
+        self.risk_on_external()
+        self.pr["draft"] = True
+        self.publish_pr()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], len(doc["owner_risk"])), (3, "not_ready", 1))
+
+    # ---- OWNER-ROUNDS:
+    def test_rounds_from_an_account_named_in_scope_owners_are_counted_and_change_nothing(self):
+        self.risk_on_external()
+        self.guide_file("# Guide\n\nScope owners: @Planner, alice\n")
+        self.comment(ROUNDS + "\n", author="planner", minutes=-3, association="MEMBER")
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"), "the rounds never change the answer")
+        [r] = doc["owner_rounds"]
+        self.assertEqual((r["status"], r["rounds"], r["state"], r["author"], r["source"]),
+                         ("counted", 2, "a stopped write leaves the index stale", "planner", "comment"), json.dumps(r))
+        self.assertIn("Scope owners line on main", r["basis"])
+
+    def test_rounds_from_any_other_account_do_not_bind_and_name_it(self):
+        self.guide_file("Scope owners: alice\n")
+        self.comment(ROUNDS + "\n", author="stranger", minutes=-3, association="CONTRIBUTOR")
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (0, "ready"))
+        [r] = doc["owner_rounds"]
+        self.assertEqual(r["status"], "not_binding")
+        self.assertIn("stranger is not", r["detail"])
+
+    def test_rounds_when_the_guide_cannot_be_read_are_unknown(self):
+        self.guide_file("", status=500)
+        self.comment(ROUNDS + "\n", author="stranger", minutes=-3, association="CONTRIBUTOR")
+        code, doc = self.gates()
+        self.assertEqual((code, doc["owner_rounds"][0]["status"]), (0, "unknown"))
+
+    def test_a_quoted_or_malformed_rounds_line(self):
+        self.guide_file("Scope owners: alice\n")
+        self.comment("> " + ROUNDS + "\n\nThe owner wrote this.\n", author="alice", minutes=-4)
+        self.comment("OWNER-ROUNDS: two for the stale index\n", author="alice", minutes=-3)
+        code, doc = self.gates()
+        self.assertEqual([(r["status"], r["line"]) for r in doc["owner_rounds"]],
+                         [("malformed", "OWNER-ROUNDS: two for the stale index")], "a quote of a line is not the line")
+
+    def test_a_pull_request_without_the_lines_reads_as_before(self):
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (0, "ready"))
+        self.assertFalse({"owner_risk", "owner_rounds"} & set(doc))
+        self.assertEqual(self.guide_reads(), [], "the guide is read only for a rounds line that needs it")
+        self.assertEqual(self.output.strip().splitlines()[-1], f"gates: ready at {HEAD[:12]}")
+
+
+class GitHubOwnerLines(OwnerLinesContract, unittest.TestCase):
+    forge = "github"
+
+    def test_rounds_from_the_repositorys_owner_are_counted_without_the_guide(self):
+        self.comment(ROUNDS + "\n", author="maintainer", minutes=-3, association="OWNER")
+        code, doc = self.gates()
+        [r] = doc["owner_rounds"]
+        self.assertEqual((code, r["status"], r["basis"]), (0, "counted", "the repository's OWNER"))
+        self.assertEqual(self.guide_reads(), [])
+
+    def test_a_member_or_collaborator_is_not_the_owner(self):
+        self.guide_file("Scope owners: alice\n")
+        for assoc in ("MEMBER", "COLLABORATOR"):
+            self.comment(ROUNDS + "\n", author="helper", minutes=-3, association=assoc)
+        code, doc = self.gates()
+        self.assertEqual([r["status"] for r in doc["owner_rounds"]], ["not_binding", "not_binding"])
+
+    def test_rounds_in_a_formal_review_are_never_counted(self):
+        self.fake.set(f"{self.repo}/pulls/42/reviews", [
+            {"body": ROUNDS, "submitted_at": stamp(-3), "html_url": self.PR["github"] + "#pullrequestreview-1",
+             "user": {"login": "maintainer"}, "author_association": "OWNER"}])
+        code, doc = self.gates()
+        [r] = doc["owner_rounds"]
+        self.assertEqual((code, r["status"], r["source"]), (0, "not_binding", "formal review"))
+
+    def test_a_counted_review_whose_text_cannot_be_found_is_pending(self):
+        self.risk_on_external()
+        real = fg.review_gate
+
+        def lost(*a, **kw):
+            gate = real(*a, **kw)
+            next(r for r in gate["reviews"] if r["review"] == "external")["url"] += "-elsewhere"
+            return gate
+
+        with unittest.mock.patch.object(fg, "review_gate", lost):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.check(doc, "reviews")["status"]), (4, "pending", "pending"))
+        self.assertNotIn("owner_risk", doc)
+        self.assertIn("a counted review's text could not be read", self.output)
+
+
+class GiteaOwnerLines(OwnerLinesContract, unittest.TestCase):
+    forge = "gitea"
+
+
+class GitLabOwnerLines(OwnerLinesContract, unittest.TestCase):
+    forge = "gitlab"
 
 
 class GitHubGates(GatesContract, unittest.TestCase):

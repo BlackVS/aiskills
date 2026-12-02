@@ -217,6 +217,48 @@ review missing, not READY, `stale` or unsatisfiable, a CI failure. Exit 4
 (`pending`) when nothing failed but something is still open: CI running or
 absent, an `unknown` identity, a forge that did not answer.
 
+The owner's lines of the review rule (oh-code-review,
+`references/dispositions.md`):
+
+- `OWNER-RISK:`. When every check passed but a review counted as `ready`
+  (at the head, or carried over) carries the line, `status` is
+  `person_merge_only`, `ready` is `false` and the exit code is 5. The pull
+  request may be marked ready. The readiness check stops there: no merge
+  follows from this answer by itself, and the session tells the person
+  (who may merge then is the review rule's to say). A caller that merges
+  only on exit 0 stops without knowing the rule, and no option, variable or
+  comment turns the answer into `ready`. The summary line says "ready
+  for a person's merge only" and names the head by its full SHA, and
+  `owner_risk` lists each line with the review that holds it.
+  - Only counted reviews are read: a line in a stale review, in an untrusted
+    author's review, in a comment that is not a review, or quoted in
+    someone else's comment changes nothing, and a newer review of the head
+    without the line replaces an older one with it.
+  - The line counts where it starts a line of the review, after quote
+    markers (`>`), a bullet or bold, and outside a fenced code block that is
+    closed. The token inside a sentence or a code span is not the line; a
+    fence never closed hides nothing.
+  - The line only tightens: a pending or not-ready answer stays as it is,
+    with `owner_risk` still reported. A counted review whose text cannot be
+    found makes the reviews check `pending`, never "no line".
+- `OWNER-ROUNDS: <n> for <the unsafe state>`. Each such line in the pull
+  request's comments is reported in `owner_rounds` with its author,
+  `source`, `rounds` and `state`. It counts only where it starts a line,
+  unquoted, with an optional bullet or bold. Its `status`:
+  - `counted`: from the repository's OWNER on GitHub (author association
+    `OWNER`), or, on any forge, from an account the "Scope owners" line of
+    the review guide on the base branch names;
+  - `not_binding`: from any other account, named in `detail`; a line in a
+    formal pull-request review is never counted, because the gates never
+    count a formal review;
+  - `unknown`: the guide could not be read;
+  - `malformed`: not of that form.
+
+  The guide is read only when a line needs it. The rounds bind the
+  reviewer: they never change `status` or the exit code.
+
+A pull request without either line reads as it did before `gates` read them.
+
 `change_identity` is `verify-delivery`'s patch identity (a SHA-256 over the
 diff's file headers and hunk lines, context included). It is not a
 `git patch-id` and is never compared with one; it is the stricter of the two,
@@ -486,3 +528,7 @@ What the check does not do:
 | `record-review` | recorded | (none) | (none) | usage error (not a commit of the repository) |
 | `pre-push` | the push may go | refused: a head without a clean record, a session link, or a private word on a public remote | (none) | usage error |
 | `install-hook`, `uninstall-hook` | installed, updated, removed, or absent | refused: a hook it did not write, or a shared hooks path without the flag | (none) | usage error |
+
+`gates` has one more: exit 5 (`person_merge_only`) when the head is otherwise
+ready but a counted review carries an `OWNER-RISK:` line. No merge follows
+from it by itself; the session tells the person.

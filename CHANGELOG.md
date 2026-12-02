@@ -11,6 +11,34 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ### Added
 
+- forge-gates: `gates` reads the owner's lines of the review rule.
+  - **A caller that merges on exit 0 now gets exit 5 for a pull request
+    whose counted READY review carries an `OWNER-RISK:` line.** That
+    answer reads `"status": "person_merge_only"` and `"ready": false`. Such
+    a pull request may be marked ready, but no merge follows from the
+    answer by itself: the session tells the person. No option, variable or
+    comment turns it into `ready`. The summary line says "ready for a
+    person's merge only" and names the head, and `owner_risk` lists the
+    line and the review that holds it.
+  - Exit codes 0, 2, 3 and 4 keep their meaning. The line only tightens:
+    a pending or not-ready answer stays as it was.
+  - The line counts only in a review the gates already count. It counts
+    after quote markers, a bullet or bold, but not inside a sentence, a
+    code span or a closed fenced block.
+  - `OWNER-ROUNDS: <n> for <state>` lines in the pull request's comments
+    are reported in `owner_rounds`, as `counted`, `not_binding` (naming the
+    account), `unknown` or `malformed`. They never change the answer.
+    `counted` means the line comes from the repository's OWNER on GitHub,
+    or from an account the "Scope owners" line names in the review guide on
+    the base branch, on any forge. That is the same reading
+    `request-review` reports.
+  - The review-gates block says what the new answer means for a session:
+    the readiness check stops there, and the session tells the person.
+  - After the upgrade, a pull request without either line reads as before.
+    To see that it took effect, run
+    `grep -c person_merge_only <skills>/forge-gates/scripts/forge_gates.py`
+    on the installed skill: it prints a count above 0.
+
 - forge-gates: an entry of `post-review --deny-file` can match as a whole
   word. **Before upgrading, check your deny file for a line that begins
   with `=`:** such a line now becomes a whole-word entry and stops

@@ -197,7 +197,12 @@ Pull request lifecycle:
   green there. A pull request on a sensitive surface, a release preparation,
   and one whose review carries an `OWNER-RISK:` line stay with the person,
   and the implementing agent never merges its own pull request. Without the
-  declaration the merge is the person's.
+  declaration the merge is the person's. Where the `forge-gates` skill is
+  installed, its `gates` answers `person_merge_only` (exit 5) for a head
+  that is otherwise ready while a counted review carries an `OWNER-RISK:`
+  line. The pull request may be marked ready; the readiness check stops
+  there, no merge follows from that answer by itself, and the session tells
+  the person.
   verify-delivery's merge check requires a person account: where the agent
   merges through a bot or app account, the delivery check runs with
   `--allow-bot-merge`, and `--merger <account>` pins the merge to that
