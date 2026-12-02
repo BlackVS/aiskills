@@ -235,8 +235,8 @@ The owner's lines of the review rule (oh-code-review,
     someone else's comment changes nothing, and a newer review of the head
     without the line replaces an older one with it.
   - A line of the review counts when the token is the first word on it,
-    whatever marks come before it: a quote, a bullet, a heading, a numbered
-    item, emphasis or a code span. It counts wherever it stands, and an
+    whatever marks or numbers come before it: a quote, a bullet, a heading,
+    numbered items at any depth, emphasis, a code span or a date. It counts wherever it stands, and an
     example in a code block counts too and asks for a person's merge as
     well. The token after another word does not count. `gates` reads no
     Markdown structure here, so none can hide a real line.
@@ -244,15 +244,18 @@ The owner's lines of the review rule (oh-code-review,
     repeats a url cannot swap the counted text for another.
   - The line only tightens: a pending or not-ready answer stays as it is,
     with `owner_risk` still reported. A counted review whose text cannot be
-    found, or any comment that came without its text (no body or an empty
-    one), makes the reviews check `pending`, never "no line"; the lines
-    already read are still reported.
+    found makes the reviews check `pending`, never "no line"; the lines
+    already read are still reported. A comment that came without a value
+    the review selection reads also makes the check `pending`, since a
+    newer review could be lost that way: no body or an empty one, a
+    creation time that is not a time, no author, or on GitHub no author
+    association.
 - `OWNER-ROUNDS: <n> for <the unsafe state>`. Each such line in the pull
   request's comments is reported in `owner_rounds` with its author,
   `source`, `rounds` and `state`. It counts only where it starts a line,
   unquoted, with an optional bullet or bold, outside a closed fenced block;
   what follows its first marker must be `<n> for <state>`, with a count of
-  at most nine digits, and the whole state is reported. A line that cannot
+  at most nine digits, and the state is reported as written. A line that cannot
   be read never ends the report: it reads `malformed` or `unknown`. Its
   `status`:
   - `counted`: from the repository's OWNER on GitHub (author association

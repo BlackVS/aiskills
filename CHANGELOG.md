@@ -23,10 +23,11 @@ content fixes inside existing skills. The current version is in `VERSION`.
   - Exit codes 0, 2, 3 and 4 keep their meaning. The line only tightens:
     a pending or not-ready answer stays as it was.
   - The line counts only in a review the gates already count. There a
-    line counts when the token is the first word on it, whatever marks
-    come before it, wherever it stands, an example in a code block
+    line counts when the token is the first word on it, whatever marks or
+    numbers come before it, wherever it stands, an example in a code block
     included; the token after another word does not count. A comment that
-    came without its text makes the reviews check pending.
+    came without its text, a readable creation time or its author makes
+    the reviews check pending.
   - `OWNER-ROUNDS: <n> for <state>` lines in the pull request's comments
     are reported in `owner_rounds`, as `counted`, `not_binding` (naming the
     account), `unknown` or `malformed`. They never change the answer.

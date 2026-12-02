@@ -1309,7 +1309,8 @@ class OwnerLinesContract(Gates):
 
     def test_the_token_later_in_a_line_is_not_the_line(self):
         for name, text in [("mid-sentence", "The rule says that an OWNER-RISK: line asks for a person's merge."),
-                           ("after a word in a code span", "`see OWNER-RISK: <state>` for the line's form.")]:
+                           ("after a word in a code span", "`see OWNER-RISK: <state>` for the line's form."),
+                           ("after a word in another script", "Примітка OWNER-RISK: the saved index is stale")]:
             with self.subTest(name):
                 self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
                 self.control()
@@ -1335,6 +1336,8 @@ class OwnerLinesContract(Gates):
     def test_the_markers_before_the_line_and_an_unclosed_fence_do_not_hide_it(self):
         for name, text in [("quoted", "> " + RISK), ("bullet", "- " + RISK), ("bold", "**OWNER-RISK:** the state"),
                            ("heading", "### " + RISK), ("numbered item", "1. " + RISK), ("numbered in a quote", "> 12) " + RISK),
+                           ("nested numbered items", "1. 1. OWNER-RISK: the saved index is stale"),
+                           ("mixed nesting", "> 2) - 1. " + RISK), ("a date before it", "2026-12-02 " + RISK),
                            ("single-mark emphasis", "*OWNER-RISK:* the state"), ("code span at the start", "`OWNER-RISK: <state>` the form"),
                            ("unclosed fence", "```\n" + RISK),
                            ("a closing line with text does not close", "```\nx\n``` not a close\n" + RISK)]:
@@ -1401,6 +1404,28 @@ class OwnerLinesContract(Gates):
                 self.comments.remove(c)
                 self.publish_comments()
 
+    def test_a_comment_the_selection_cannot_order_or_trust_makes_the_reviews_pending(self):
+        """A newer review of the head that carries the line arrives with a field the review selection
+        reads missing or of the wrong type: it would be ordered as the oldest, or not trusted, and the
+        older clean review would count. The reviews check is pending, never ready."""
+        cases = [("no creation time", lambda c: c.update(created_at=None)),
+                 ("an empty creation time", lambda c: c.update(created_at="")),
+                 ("a creation time that is not a time", lambda c: c.update(created_at="yesterday")),
+                 ("no author", lambda c: c.update(author=None) if self.forge == "gitlab" else c.update(user=None))]
+        if self.forge == "github":
+            cases.append(("no author association", lambda c: c.pop("author_association")))
+        for name, spoil in cases:
+            with self.subTest(name):
+                c = self.comment(with_line(review("example-bot", HEAD), RISK), minutes=-5)
+                spoil(c)
+                self.publish_comments()
+                code, doc = self.gates()
+                reviews = self.check(doc, "reviews")
+                self.assertEqual((code, doc["status"], reviews["status"]), (4, "pending", "pending"), json.dumps(doc, indent=1))
+                self.assertIn("so a review may be missed", reviews["detail"])
+                self.comments.remove(c)
+                self.publish_comments()
+
     def test_a_rounds_line_never_ends_the_report(self):
         """A count too long for a number reads malformed; the answer and the exit code stay."""
         base = self.gates()
@@ -1429,14 +1454,16 @@ class OwnerLinesContract(Gates):
         self.comment("OWNER-ROUNDS: 1000 for " + long_state.strip() + "\n", author="alice", minutes=-4)
         self.comment("- **OWNER-ROUNDS:** 3 for the bold state**\n", author="alice", minutes=-3)
         self.comment("OWNER-ROUNDS: 1 for a stale __init__\n", author="alice", minutes=-2)
+        self.comment("__OWNER-ROUNDS:__ 1 for a stale __init__\n", author="alice", minutes=-1)
         code, doc = self.gates()
         got = [(r["status"], r.get("rounds"), r.get("state")) for r in doc["owner_rounds"]]
         self.assertEqual(got[0], ("malformed", None, None), "the first marker decides: an example is not a count")
         self.assertEqual(got[1][:2], ("counted", 1000))
         self.assertEqual(got[1][2], long_state.strip(), "the state is parsed in full, before the line is shortened")
         self.assertLessEqual(len(doc["owner_rounds"][1]["line"]), fg.MAX_LINE)
-        self.assertEqual(got[2], ("counted", 3, "the bold state"))
-        self.assertEqual(got[3], ("counted", 1, "a stale __init__"), "a mark the line never opened is the state's own")
+        self.assertEqual(got[2], ("counted", 3, "the bold state**"), "the state is reported as written")
+        self.assertEqual(got[3], ("counted", 1, "a stale __init__"))
+        self.assertEqual(got[4], ("counted", 1, "a stale __init__"), "a bold label does not touch the state")
 
     def test_a_pull_request_without_the_lines_reads_as_before(self):
         code, doc = self.gates()
