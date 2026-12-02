@@ -1307,15 +1307,30 @@ class OwnerLinesContract(Gates):
         self.control()
         self.assert_control_only(*self.gates())
 
-    def test_the_token_in_a_sentence_a_code_span_or_a_closed_fence_is_not_the_line(self):
+    def test_the_token_in_a_sentence_or_a_code_span_is_not_the_line(self):
         for name, text in [("mid-sentence", "The rule says that an OWNER-RISK: line asks for a person's merge."),
-                           ("code span", "`OWNER-RISK: <state>` is the line's form."),
-                           ("closed fence", "```\n" + RISK + "\n```"),
-                           ("closed tilde fence in a quote", "> ~~~~\n> " + RISK + "\n> ~~~~")]:
+                           ("code span", "`OWNER-RISK: <state>` is the line's form.")]:
             with self.subTest(name):
                 self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
                 self.control()
                 self.assert_control_only(*self.gates())
+
+    def test_no_fence_hides_the_line(self):
+        """The risk line counts wherever it starts a line: no reader of fences can fall out of step with
+        Markdown and hide it. The first two texts are the ones the architect's review of 30ffce32 found
+        hidden; a fenced example of the line counts too."""
+        for name, text in [("a code span of three backticks, then a real block",
+                            "```gates``` returned ready\n" + RISK + "\n```sh\ncmd\n```"),
+                           ("a fence ended by its quote, then a real block",
+                            "> ```\n> quoted code\n\n" + RISK + "\n```\ncmd\n```"),
+                           ("closed fence", "```\n" + RISK + "\n```"),
+                           ("closed tilde fence in a quote", "> ~~~~\n> " + RISK + "\n> ~~~~")]:
+            with self.subTest(name):
+                self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
+                self.publish_comments()
+                code, doc = self.gates()
+                self.assertEqual((code, doc["status"]), (5, "person_merge_only"), name)
+                self.assertEqual([r["review"] for r in doc["owner_risk"]], ["external"], name)
 
     def test_the_markers_before_the_line_and_an_unclosed_fence_do_not_hide_it(self):
         for name, text in [("quoted", "> " + RISK), ("bullet", "- " + RISK), ("bold", "**OWNER-RISK:** the state"),
@@ -1369,6 +1384,31 @@ class OwnerLinesContract(Gates):
         self.assertEqual([(r["status"], r["line"]) for r in doc["owner_rounds"]],
                          [("malformed", "OWNER-ROUNDS: two for the stale index")], "a quote of a line is not the line")
 
+    def test_a_comment_without_its_text_makes_the_reviews_pending(self):
+        """A newer review of the head that carries the line arrives without its body: the selection would
+        skip it and count the older clean review, so the reviews check is pending, never ready."""
+        c = self.comment(with_line(review("example-bot", HEAD), RISK), minutes=-5)
+        c["body"] = None
+        self.publish_comments()
+        code, doc = self.gates()
+        reviews = self.check(doc, "reviews")
+        self.assertEqual((code, doc["status"], reviews["status"]), (4, "pending", "pending"), json.dumps(doc, indent=1))
+        self.assertIn("came without its text", self.output)
+
+    def test_rounds_are_parsed_from_the_first_marker_and_in_full(self):
+        self.guide_file("Scope owners: alice\n")
+        long_state = "a stopped write leaves the index stale " + "and the next start reads it " * 30
+        self.comment("OWNER-ROUNDS: example only: OWNER-ROUNDS: 2 for the stale index\n", author="alice", minutes=-5)
+        self.comment("OWNER-ROUNDS: 1000 for " + long_state.strip() + "\n", author="alice", minutes=-4)
+        self.comment("- **OWNER-ROUNDS:** 3 for the bold state**\n", author="alice", minutes=-3)
+        code, doc = self.gates()
+        got = [(r["status"], r.get("rounds"), r.get("state")) for r in doc["owner_rounds"]]
+        self.assertEqual(got[0], ("malformed", None, None), "the first marker decides: an example is not a count")
+        self.assertEqual(got[1][:2], ("counted", 1000))
+        self.assertEqual(got[1][2], long_state.strip(), "the state is parsed in full, before the line is shortened")
+        self.assertLessEqual(len(doc["owner_rounds"][1]["line"]), fg.MAX_LINE)
+        self.assertEqual(got[2], ("counted", 3, "the bold state"))
+
     def test_a_pull_request_without_the_lines_reads_as_before(self):
         code, doc = self.gates()
         self.assertEqual((code, doc["status"]), (0, "ready"))
@@ -1401,6 +1441,28 @@ class GitHubOwnerLines(OwnerLinesContract, unittest.TestCase):
         code, doc = self.gates()
         [r] = doc["owner_rounds"]
         self.assertEqual((code, r["status"], r["source"]), (0, "not_binding", "formal review"))
+
+    def test_every_comment_under_the_counted_reviews_url_is_read(self):
+        """A listing that repeats the counted review's url (a page overlap, say) cannot swap its text
+        for another: the risk lines of every body under that url count."""
+        c = self.risk_on_external()
+        twin = dict(c, body=review("example-bot", HEAD), id=99, created_at=stamp(-1), updated_at=stamp(-1))
+        self.comments.append(twin)
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"), json.dumps(doc, indent=1))
+        self.assertEqual([r["line"] for r in doc["owner_risk"]], [RISK])
+
+    def test_a_long_line_that_does_not_match_is_read_in_linear_time(self):
+        """Each marker pattern takes the whitespace once: 100000 spaces took about 14 s with the two
+        adjacent whitespace runs of the first version; now they take milliseconds. The bound is loose
+        so that a slow runner never fails it."""
+        import time
+        line = " " * 100000 + "x"
+        for pattern in (fg.OWNER_RISK, fg.OWNER_ROUNDS):
+            start = time.perf_counter()
+            self.assertIsNone(pattern.match(line))
+            self.assertLess(time.perf_counter() - start, 2.0, pattern.pattern)
 
     def test_a_counted_review_whose_text_cannot_be_found_is_pending(self):
         self.risk_on_external()

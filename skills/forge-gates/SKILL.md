@@ -234,17 +234,23 @@ The owner's lines of the review rule (oh-code-review,
     author's review, in a comment that is not a review, or quoted in
     someone else's comment changes nothing, and a newer review of the head
     without the line replaces an older one with it.
-  - The line counts where it starts a line of the review, after quote
-    markers (`>`), a bullet or bold, and outside a fenced code block that is
-    closed. The token inside a sentence or a code span is not the line; a
-    fence never closed hides nothing.
+  - A line of the review counts when it starts with the token, after any
+    quote markers (`>`), a bullet or bold, wherever it stands: an example
+    in a code block counts too and asks for a person's merge as well. The
+    token later in a line does not count. `gates` reads no Markdown
+    structure here, so none can hide a real line.
+  - Every comment under a counted review's url is read, so a listing that
+    repeats a url cannot swap the counted text for another.
   - The line only tightens: a pending or not-ready answer stays as it is,
     with `owner_risk` still reported. A counted review whose text cannot be
-    found makes the reviews check `pending`, never "no line".
+    found, or any comment that came without its text, makes the reviews
+    check `pending`, never "no line".
 - `OWNER-ROUNDS: <n> for <the unsafe state>`. Each such line in the pull
   request's comments is reported in `owner_rounds` with its author,
   `source`, `rounds` and `state`. It counts only where it starts a line,
-  unquoted, with an optional bullet or bold. Its `status`:
+  unquoted, with an optional bullet or bold, outside a closed fenced block;
+  what follows its first marker must be `<n> for <state>`, and the whole
+  state is reported. Its `status`:
   - `counted`: from the repository's OWNER on GitHub (author association
     `OWNER`), or, on any forge, from an account the "Scope owners" line of
     the review guide on the base branch names;
