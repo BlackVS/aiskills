@@ -379,8 +379,8 @@ def unreadable_comments(items, kind):
     creation time that is not a time (ordered as the oldest), no author (not allowed by an author
     list), or on GitHub no author association (not trusted). The reviews check is then pending. A
     formal review is never counted, so its fields are not read here."""
-    def readable(v):
-        return isinstance(v, str) and bool(v.strip())
+    def readable(v):  # the selector's own text check (a string that encodes as UTF-8), and not blank
+        return vd.text(v) is not None and bool(v.strip())
 
     for c in items:
         if c.get("formal"):

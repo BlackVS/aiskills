@@ -1415,10 +1415,13 @@ class OwnerLinesContract(Gates):
                  ("a creation time that is not a time", lambda c: c.update(created_at="yesterday")),
                  ("no author", lambda c: c.update(author=None) if self.forge == "gitlab" else c.update(user=None)),
                  ("a blank author", lambda c: c.update(author={"username": " "}) if self.forge == "gitlab"
-                  else c.update(user={"login": " "}))]
+                  else c.update(user={"login": " "})),
+                 ("an author that is not UTF-8", lambda c: c.update(author={"username": "\ud800"}) if self.forge == "gitlab"
+                  else c.update(user={"login": "\ud800"}))]
         if self.forge == "github":
             cases += [("no author association", lambda c: c.pop("author_association")),
-                      ("a blank author association", lambda c: c.update(author_association=" "))]
+                      ("a blank author association", lambda c: c.update(author_association=" ")),
+                      ("an author association that is not UTF-8", lambda c: c.update(author_association="\ud800"))]
         for name, spoil in cases:
             with self.subTest(name):
                 c = self.comment(with_line(review("example-bot", HEAD), RISK), minutes=-5)
