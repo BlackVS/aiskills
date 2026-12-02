@@ -1307,9 +1307,9 @@ class OwnerLinesContract(Gates):
         self.control()
         self.assert_control_only(*self.gates())
 
-    def test_the_token_in_a_sentence_or_a_code_span_is_not_the_line(self):
+    def test_the_token_later_in_a_line_is_not_the_line(self):
         for name, text in [("mid-sentence", "The rule says that an OWNER-RISK: line asks for a person's merge."),
-                           ("code span", "`OWNER-RISK: <state>` is the line's form.")]:
+                           ("after a word in a code span", "`see OWNER-RISK: <state>` for the line's form.")]:
             with self.subTest(name):
                 self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
                 self.control()
@@ -1334,6 +1334,8 @@ class OwnerLinesContract(Gates):
 
     def test_the_markers_before_the_line_and_an_unclosed_fence_do_not_hide_it(self):
         for name, text in [("quoted", "> " + RISK), ("bullet", "- " + RISK), ("bold", "**OWNER-RISK:** the state"),
+                           ("heading", "### " + RISK), ("numbered item", "1. " + RISK), ("numbered in a quote", "> 12) " + RISK),
+                           ("single-mark emphasis", "*OWNER-RISK:* the state"), ("code span at the start", "`OWNER-RISK: <state>` the form"),
                            ("unclosed fence", "```\n" + RISK),
                            ("a closing line with text does not close", "```\nx\n``` not a close\n" + RISK)]:
             with self.subTest(name):
@@ -1387,13 +1389,38 @@ class OwnerLinesContract(Gates):
     def test_a_comment_without_its_text_makes_the_reviews_pending(self):
         """A newer review of the head that carries the line arrives without its body: the selection would
         skip it and count the older clean review, so the reviews check is pending, never ready."""
-        c = self.comment(with_line(review("example-bot", HEAD), RISK), minutes=-5)
-        c["body"] = None
-        self.publish_comments()
+        for body in (None, "", "  \n"):
+            with self.subTest(body=body):
+                c = self.comment(with_line(review("example-bot", HEAD), RISK), minutes=-5)
+                c["body"] = body
+                self.publish_comments()
+                code, doc = self.gates()
+                reviews = self.check(doc, "reviews")
+                self.assertEqual((code, doc["status"], reviews["status"]), (4, "pending", "pending"), json.dumps(doc, indent=1))
+                self.assertIn("came without its text", self.output)
+                self.comments.remove(c)
+                self.publish_comments()
+
+    def test_a_rounds_line_never_ends_the_report(self):
+        """A count too long for a number reads malformed; the answer and the exit code stay."""
+        base = self.gates()
+        self.comment("OWNER-ROUNDS: " + "9" * 5000 + " for the stale index\n", author="alice", minutes=-5)
         code, doc = self.gates()
-        reviews = self.check(doc, "reviews")
-        self.assertEqual((code, doc["status"], reviews["status"]), (4, "pending", "pending"), json.dumps(doc, indent=1))
-        self.assertIn("came without its text", self.output)
+        self.assertEqual((code, doc["status"]), (base[0], base[1]["status"]))
+        self.assertEqual([r["status"] for r in doc["owner_rounds"]], ["malformed"])
+
+    def test_a_reader_that_raises_never_ends_the_report(self):
+        """The two readers of the owner's lines are guarded where gates calls them: the risk reader's
+        surprise makes the reviews check pending, the rounds reader's leaves the answer as it is."""
+        self.risk_on_external()
+        with unittest.mock.patch.object(fg, "owner_risk", side_effect=TypeError("a shape")):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.check(doc, "reviews")["status"]), (4, "pending", "pending"))
+        self.assertIn("(TypeError)", self.check(doc, "reviews")["detail"])
+        with unittest.mock.patch.object(fg, "owner_rounds", side_effect=ValueError("a shape")):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"))
+        self.assertEqual([(r["status"], "ValueError" in r["detail"]) for r in doc["owner_rounds"]], [("unknown", True)])
 
     def test_rounds_are_parsed_from_the_first_marker_and_in_full(self):
         self.guide_file("Scope owners: alice\n")
@@ -1401,6 +1428,7 @@ class OwnerLinesContract(Gates):
         self.comment("OWNER-ROUNDS: example only: OWNER-ROUNDS: 2 for the stale index\n", author="alice", minutes=-5)
         self.comment("OWNER-ROUNDS: 1000 for " + long_state.strip() + "\n", author="alice", minutes=-4)
         self.comment("- **OWNER-ROUNDS:** 3 for the bold state**\n", author="alice", minutes=-3)
+        self.comment("OWNER-ROUNDS: 1 for a stale __init__\n", author="alice", minutes=-2)
         code, doc = self.gates()
         got = [(r["status"], r.get("rounds"), r.get("state")) for r in doc["owner_rounds"]]
         self.assertEqual(got[0], ("malformed", None, None), "the first marker decides: an example is not a count")
@@ -1408,6 +1436,7 @@ class OwnerLinesContract(Gates):
         self.assertEqual(got[1][2], long_state.strip(), "the state is parsed in full, before the line is shortened")
         self.assertLessEqual(len(doc["owner_rounds"][1]["line"]), fg.MAX_LINE)
         self.assertEqual(got[2], ("counted", 3, "the bold state"))
+        self.assertEqual(got[3], ("counted", 1, "a stale __init__"), "a mark the line never opened is the state's own")
 
     def test_a_pull_request_without_the_lines_reads_as_before(self):
         code, doc = self.gates()
@@ -1458,11 +1487,11 @@ class GitHubOwnerLines(OwnerLinesContract, unittest.TestCase):
         adjacent whitespace runs of the first version; now they take milliseconds. The bound is loose
         so that a slow runner never fails it."""
         import time
-        line = " " * 100000 + "x"
-        for pattern in (fg.OWNER_RISK, fg.OWNER_ROUNDS):
-            start = time.perf_counter()
-            self.assertIsNone(pattern.match(line))
-            self.assertLess(time.perf_counter() - start, 2.0, pattern.pattern)
+        for line in (" " * 100000 + "x", "1." * 50000 + "x", "> " * 50000 + "x", "*_" * 50000 + "x"):
+            for pattern in (fg.OWNER_RISK, fg.OWNER_ROUNDS):
+                start = time.perf_counter()
+                self.assertIsNone(pattern.match(line))
+                self.assertLess(time.perf_counter() - start, 2.0, pattern.pattern)
 
     def test_a_counted_review_whose_text_cannot_be_found_is_pending(self):
         self.risk_on_external()
@@ -1476,8 +1505,42 @@ class GitHubOwnerLines(OwnerLinesContract, unittest.TestCase):
         with unittest.mock.patch.object(fg, "review_gate", lost):
             code, doc = self.gates()
         self.assertEqual((code, doc["status"], self.check(doc, "reviews")["status"]), (4, "pending", "pending"))
-        self.assertNotIn("owner_risk", doc)
         self.assertIn("a counted review's text could not be read", self.output)
+
+    def test_the_lines_already_read_are_kept_when_another_review_is_lost(self):
+        self.risk_on_external()
+        self.control()
+        real = fg.review_gate
+
+        def lost(*a, **kw):
+            gate = real(*a, **kw)
+            next(r for r in gate["reviews"] if r["review"] == "external")["url"] += "-elsewhere"
+            return gate
+
+        with unittest.mock.patch.object(fg, "review_gate", lost):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (4, "pending"))
+        self.assertEqual([r["review"] for r in doc["owner_risk"]], ["local"])
+
+    def test_a_url_that_is_not_text_never_ends_the_report(self):
+        """A comment url that arrives as an object: on an ignored comment the answer stays; on the
+        counted review the reviews check is pending."""
+        self.risk_on_external()
+        c = self.comment("an ordinary comment", minutes=-5)
+        c["html_url"] = {"not": "a url"}
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"), json.dumps(doc, indent=1))
+        real = fg.review_gate
+
+        def odd(*a, **kw):
+            gate = real(*a, **kw)
+            next(r for r in gate["reviews"] if r["review"] == "external")["url"] = ["a", "list"]
+            return gate
+
+        with unittest.mock.patch.object(fg, "review_gate", odd):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.check(doc, "reviews")["status"]), (4, "pending", "pending"))
 
 
 class GiteaOwnerLines(OwnerLinesContract, unittest.TestCase):

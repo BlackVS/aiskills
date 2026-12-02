@@ -293,18 +293,16 @@ def ci_gate(args, forge, kind, pr):
     return gate
 
 
-# The owner's lines of the review rule (oh-code-review, references/dispositions.md). A line counts where
-# it starts with the token, after the markers Markdown may put before it; the token later in a line is
-# not the line. OWNER-RISK: is read with no Markdown awareness at all: such a line counts wherever it
-# stands, an example in a code block included, so no reader of Markdown can fall out of step and hide
-# a real one. OWNER-ROUNDS:, which is only reported, is unquoted and not read inside a closed fenced
-# block. Each marker pattern takes the whitespace once, so a long line that does not match is read in
-# linear time.
-QUOTED_MARKERS = r"^(?:[ \t]*>)*[ \t]*(?:[-*+][ \t]+)?(?:(?:\*\*|__)[ \t]*)?"
+# The owner's lines of the review rule (oh-code-review, references/dispositions.md).
+# OWNER-RISK: counts on any line where the token is the first word, whatever marks come before it (a
+# quote, a bullet, a heading, a numbered item, emphasis, a code span): no Markdown structure is read,
+# so none can hide a real line, and an example in a code block counts too. OWNER-ROUNDS:, which is only
+# reported, is strict: unquoted, at the start of a line, and not inside a closed fenced block. Each
+# pattern is read in linear time on a long line that does not match.
 PLAIN_MARKERS = r"^[ \t]*(?:[-*+][ \t]+)?(?:(?:\*\*|__)[ \t]*)?"
-OWNER_RISK = re.compile(QUOTED_MARKERS + r"OWNER-RISK:")  # lenient: a false match only asks for a person's merge
+OWNER_RISK = re.compile(r"^[\W_]*(?:\d{1,9}[.)][\W_]*)?OWNER-RISK:")  # lenient: a false match only asks for a person's merge
 OWNER_ROUNDS = re.compile(PLAIN_MARKERS + r"OWNER-ROUNDS:")  # strict: a quote of someone's line is not the line
-ROUNDS_FORM = re.compile(r"(?:\*\*|__)?[ \t]*(\d+)[ \t]+for[ \t]+(\S.*)")  # what follows the marker, whole
+ROUNDS_FORM = re.compile(r"(\*\*|__)?[ \t]*(\d{1,9})[ \t]+for[ \t]+(\S.*)")  # what follows the marker, whole
 FENCE = re.compile(r"^(?:[ \t]*>)*[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 MAX_LINE = 500  # characters of an owner's line reported
 
@@ -334,45 +332,52 @@ def owner_lines(body, pattern, fences=True):
 
 
 def owner_risk(items, gate):
-    """The OWNER-RISK: lines of the reviews GATE counts as READY, with the review that holds each.
-    Every comment under a counted review's url is read, so a listing that repeats a url can never
-    swap the counted text for another. A counted review with no comment among ITEMS cannot be read:
-    the answer is None, and the caller reads the gates as pending, never as "no risk line"."""
+    """(lines, complete): the OWNER-RISK: lines of the reviews GATE counts as READY, with the review
+    that holds each. Every comment under a counted review's url is read, so a listing that repeats a
+    url can never swap the counted text for another. COMPLETE is False when a counted review's url is
+    not text or has no comment among ITEMS: the caller then reads the gates as pending, never as "no
+    risk line", and still reports the lines already read."""
     by_url = {}
     for c in items:
-        if c.get("url"):
+        if isinstance(c.get("url"), str) and c["url"]:
             by_url.setdefault(c["url"], []).append(c)
-    risks = []
+    risks, complete = [], True
     for r in gate["reviews"]:
         if r["status"] != "ready":
             continue
-        found = by_url.get(r.get("url"))
+        url = r.get("url")
+        found = by_url.get(url) if isinstance(url, str) else None
         if not found:
-            return None
-        risks += [{"review": r["review"], "url": r["url"], "author": r.get("author"), "line": line[:MAX_LINE]}
+            complete = False
+            continue
+        risks += [{"review": r["review"], "url": url, "author": r.get("author"), "line": line[:MAX_LINE]}
                   for c in found for line in owner_lines(c.get("body"), OWNER_RISK, fences=False)]
-    return risks
+    return risks, complete
 
 
 def unreadable_comments(items):
-    """Whether a comment of the pull request came without text. The review selection skips such a
-    comment as if it held no review, so a newer review could be lost: the reviews check is then
-    pending. A formal review may have an empty body legitimately and is not read for a verdict."""
-    return any(not c.get("formal") and not isinstance(c.get("body"), str) for c in items)
+    """Whether a comment of the pull request came without text (no body, or an empty one: no forge
+    stores an empty comment). The review selection skips such a comment as if it held no review, so
+    a newer review could be lost: the reviews check is then pending. A formal review may have an
+    empty body legitimately and is not read for a verdict."""
+    return any(not c.get("formal") and not (isinstance(c.get("body"), str) and c["body"].strip()) for c in items)
 
 
 def rounds_entry(line):
     """The parse of one OWNER-ROUNDS: line: (rounds, state), or None when what follows its first
-    marker is not "<n> for <the unsafe state>". The whole line is parsed, before any shortening."""
+    marker is not "<n> for <the unsafe state>", with a count of at most nine digits. The whole line
+    is parsed, before any shortening; a closing bold mark is taken off the state only where the line
+    opened one."""
     m = OWNER_ROUNDS.match(line)
     form = ROUNDS_FORM.fullmatch(line[m.end():]) if m else None
     if not form:
         return None
-    state = form.group(2).rstrip()
+    opened = line[:m.end()] + (form.group(1) or "")
+    state = form.group(3).rstrip()
     for mark in ("**", "__"):
-        if state.endswith(mark):
+        if mark in opened and state.endswith(mark):
             state = state[:-len(mark)].rstrip()
-    return (int(form.group(1)), state) if state else None
+    return (int(form.group(2)), state) if state else None
 
 
 def owner_rounds(forge, kind, pr, items):
@@ -422,12 +427,17 @@ def gates(args, forge, kind, owner, repo, number):
     draft, basis = draft_state(kind, pr, args.draft_prefix or GITEA_DRAFT_PREFIXES)
     items = vd.comment_items(forge, number)
     reviews = review_gate(args, forge, kind, number, pr, items)
-    risks = owner_risk(items, reviews)
+    try:
+        risks, complete = owner_risk(items, reviews)
+        unread = None
+    except Exception as e:  # a forge value of a shape the reader did not expect: pending, never "no line"
+        risks, complete, unread = [], False, type(e).__name__
     if reviews["status"] != "failed":
         if unreadable_comments(items):
             reviews.update(status="pending", detail="a comment came without its text, so a review may be missed: retry")
-        elif risks is None:
-            reviews.update(status="pending", detail="a counted review's text could not be read: retry")
+        elif not complete:
+            reviews.update(status="pending", detail="a counted review's text could not be read"
+                           + (f" ({unread})" if unread else "") + ": retry")
     checks = [state, {"name": "draft", "draft": draft, "basis": basis, "status": "failed" if draft else "passed"},
               reviews, ci_gate(args, forge, kind, pr)]
     statuses = {c["status"] for c in checks}
@@ -440,7 +450,10 @@ def gates(args, forge, kind, owner, repo, number):
            "checks": checks}
     if risks:
         doc["owner_risk"] = risks
-    rounds = owner_rounds(forge, kind, pr, items)
+    try:
+        rounds = owner_rounds(forge, kind, pr, items)
+    except Exception as e:  # information only: a surprise here never changes the answer
+        rounds = [{"status": "unknown", "detail": f"the OWNER-ROUNDS lines could not be read ({type(e).__name__})"}]
     if rounds:
         doc["owner_rounds"] = rounds
     return doc, {"ready": EXIT_READY, "pending": EXIT_PENDING,
