@@ -21,8 +21,15 @@ conversation (#169). An entry of `post-review --deny-file` can match as a
 whole word (#167).
 
 **Before upgrading:** check each file you pass to `post-review --deny-file`
-for a line that begins with `=`. Such a line becomes a whole-word entry; the
-entry under "Added" says how to keep it a fragment.
+for a line that begins with `=` or with `\=`; every other line reads as
+before.
+
+- A line `=word` (or `= word`) becomes a whole-word entry for `word`, and
+  stops matching inside longer text. Write it as `\=word` to keep a fragment.
+- A line that is only `=`, with or without spaces after it, becomes no entry
+  and refuses nothing. Write it as `\=` to keep refusing `=`.
+- A line that begins with `\=` now matches without the backslash, so it
+  refuses more text than before, never less.
 
 **After the release, on a machine with the skill set installed:** run the
 one-liner again, or `./install.sh` with the same flags from a checkout of the
@@ -34,7 +41,8 @@ it stops at exit 5. To see that it took effect:
 - `.ai-skills.json` in each skills directory names `"version": "1.50.0"`;
 - where the manifest lists `forge-gates`,
   `forge-gates/scripts/forge_gates.py` there contains `person_merge_only`;
-- `oh-code-review/references/dispositions.md` there contains
+- where the manifest lists `oh-code-review`,
+  `oh-code-review/references/dispositions.md` there contains
   `coordinating session may write it`;
 - the instructions file the block was written into (for a user install,
   `~/.claude/CLAUDE.md`) contains `it is where the session asks the person`.
