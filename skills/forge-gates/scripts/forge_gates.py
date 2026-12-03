@@ -16,7 +16,8 @@ Standard library only; it imports verify_delivery.py from the sibling verify-del
     forge_gates.py request-review --pr https://github.com/OWNER/REPO/pull/7 --head <40-digit SHA> [--dry-run]
 
 Prints one JSON document on stdout and one summary line on stderr. Exit codes: gates 0 ready,
-3 not ready, 4 pending; wait-review 0 review found, 3 the wait ended otherwise, 4 timeout;
+3 not ready, 4 pending, 5 ready for a person's merge only (a counted review carries OWNER-RISK:);
+wait-review 0 review found, 3 the wait ended otherwise, 4 timeout;
 merge-check verify-delivery's; post-review 0 posted (or, with --dry-run, would post), 3
 refused, 4 not posted for a forge error; request-review as wait-review once the label is on, 3
 refused, 4 the label write failed or its answer was lost, 0 with --dry-run; 2 usage error. See SKILL.md.
@@ -31,6 +32,7 @@ except ImportError:
     vd = None
 
 EXIT_READY, EXIT_USAGE, EXIT_NOT_READY, EXIT_PENDING = 0, 2, 3, 4
+EXIT_PERSON_MERGE = 5  # gates: ready but for a counted review's OWNER-RISK: line; no merge follows by itself
 COMMANDS = ("wait-review", "request-review", "gates", "merge-check", "post-review", "check-links", "check-words",
             "record-review", "pre-push", "install-hook", "uninstall-hook")
 LOCAL = ("check-links", "check-words", "record-review", "pre-push", "install-hook", "uninstall-hook")  # no forge needed
@@ -179,11 +181,13 @@ def change_identity(forge, kind, tip, sha):
     return vd.patch_identity(text)[0]
 
 
-def review_gate(args, forge, kind, number, pr):
+def review_gate(args, forge, kind, number, pr, items=None):
     """The reviews check: verify-delivery's reading of the reviews at the current head, with a
-    READY review of an older head carried over only when its change is the current one's."""
+    READY review of an older head carried over only when its change is the current one's. ITEMS:
+    the pull request's comments, when the caller has read them already."""
     head = pr["head"]
-    items = vd.comment_items(forge, number)
+    if items is None:
+        items = vd.comment_items(forge, number)
     _, short_at_head = vd.head_abbreviations(args, forge, number, head)
     _, reviews, ignored = vd.check_reviews(items, head, None, args.reviews, args.verdict, kind,
                                            args.review_authors, args.trust_any_author, short_at_head)
@@ -289,21 +293,199 @@ def ci_gate(args, forge, kind, pr):
     return gate
 
 
+# The owner's lines of the review rule (oh-code-review, references/dispositions.md).
+# OWNER-RISK: counts on any line where the token is the first word, whatever marks or numbers come
+# before it (a quote, a bullet, a heading, numbered items at any depth, emphasis, a code span, a date):
+# no Markdown structure is read, so none can hide a real line, and an example in a code block counts too. OWNER-ROUNDS:, which is only
+# reported, is strict: unquoted, at the start of a line, and not inside a closed fenced block. Each
+# pattern is read in linear time on a long line that does not match.
+PLAIN_MARKERS = r"^[ \t]*(?:[-*+][ \t]+)?(?:(?:\*\*|__)[ \t]*)?"
+
+
+class FirstWord:
+    """A line whose first word is TOKEN: every character before the first letter (in any script) is
+    skipped. Not a regular expression, because Python's has no class for "not a letter", and every
+    class short of it left some number or mark (a circled digit, say) able to hide the line."""
+
+    def __init__(self, token):
+        self.pattern = token
+
+    def match(self, line):
+        for i, ch in enumerate(line):
+            if ch.isalpha():
+                return line.startswith(self.pattern, i) or None
+        return None
+
+
+OWNER_RISK = FirstWord("OWNER-RISK:")  # lenient: a false match only asks for a person's merge
+OWNER_ROUNDS = re.compile(PLAIN_MARKERS + r"OWNER-ROUNDS:")  # strict: a quote of someone's line is not the line
+ROUNDS_FORM = re.compile(r"(?:\*\*|__)?[ \t]*(\d{1,9})[ \t]+for[ \t]+(\S.*)")  # what follows the marker, whole
+FENCE = re.compile(r"^(?:[ \t]*>)*[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+MAX_LINE = 500  # characters of an owner's line reported
+
+
+def owner_lines(body, pattern, fences=True):
+    """The whole lines of BODY that PATTERN matches. FENCES: leave out the lines of closed fenced
+    code blocks (a fence never closed hides nothing); without it every matching line counts. A body
+    that is not text has no line."""
+    lines = (body if isinstance(body, str) else "").splitlines()
+    if not fences:
+        return [line.strip() for line in lines if pattern.match(line)]
+    found, held, fence = [], [], None
+    for line in lines:
+        m = FENCE.match(line)
+        if fence is None and m:
+            fence = m.group(1)
+            continue
+        if fence is not None:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence, held = None, []  # closed: the block's lines were code
+            elif pattern.match(line):
+                held.append(line.strip())
+            continue
+        if pattern.match(line):
+            found.append(line.strip())
+    return found + held
+
+
+def owner_risk(items, gate):
+    """(lines, complete): the OWNER-RISK: lines of the reviews GATE counts as READY, with the review
+    that holds each. Every comment under a counted review's url is read, so a listing that repeats a
+    url can never swap the counted text for another. COMPLETE is False when a counted review's url is
+    not text or has no comment among ITEMS: the caller then reads the gates as pending, never as "no
+    risk line", and still reports the lines already read."""
+    by_url = {}
+    for c in items:
+        if isinstance(c.get("url"), str) and c["url"]:
+            by_url.setdefault(c["url"], []).append(c)
+    risks, complete = [], True
+    for r in gate["reviews"]:
+        if r["status"] != "ready":
+            continue
+        url = r.get("url")
+        found = by_url.get(url) if isinstance(url, str) else None
+        if not found:
+            complete = False
+            continue
+        risks += [{"review": r["review"], "url": url, "author": r.get("author"), "line": line[:MAX_LINE]}
+                  for c in found for line in owner_lines(c.get("body"), OWNER_RISK, fences=False)]
+    return risks, complete
+
+
+def unreadable_comments(items, kind):
+    """What makes a comment of the pull request unreadable for the review selection, or None. A
+    missing or wrongly typed value there can lose a newer review, and an older one would count in its
+    place: no body or an empty one (skipped as no review; no forge's API stores an empty comment), a
+    creation time that is not a time (ordered as the oldest), no author (not allowed by an author
+    list), or on GitHub no author association (not trusted). The reviews check is then pending. A
+    formal review is never counted, so its fields are not read here."""
+    def readable(v):  # the selector's own text check (a string that encodes as UTF-8), and not blank
+        return vd.text(v) is not None and bool(v.strip())
+
+    for c in items:
+        if c.get("formal"):
+            continue
+        if not readable(c.get("body")):
+            return "a comment came without its text"
+        if not (readable(c.get("created_at")) and vd.when(c["created_at"])):
+            return "a comment came without a readable creation time"
+        if not readable(c.get("author")):
+            return "a comment came without its author"
+        if kind == "github" and not readable(c.get("association")):
+            return "a comment came without its author association"
+    return None
+
+
+def rounds_entry(line):
+    """The parse of one OWNER-ROUNDS: line: (rounds, state), or None when what follows its first
+    marker is not "<n> for <the unsafe state>", with a count of at most nine digits. The whole line
+    is parsed, before any shortening, and the state is reported as written."""
+    m = OWNER_ROUNDS.match(line)
+    form = ROUNDS_FORM.fullmatch(line[m.end():]) if m else None
+    if not form:
+        return None
+    return int(form.group(1)), form.group(2).rstrip()
+
+
+def owner_rounds(forge, kind, pr, items):
+    """The OWNER-ROUNDS: lines of the pull request's comments, oldest first, each with whether it binds
+    the reviewer: counted from the repository's OWNER on GitHub or from an account of the Scope
+    owners line on the base branch, never from a formal review (the gates never count one).
+    Reported only; the guide is read only when a line needs it."""
+    owners = []  # read at most once: [(entry, names)]
+    epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    found = []
+    for c in sorted(items, key=lambda c: vd.when(c.get("created_at")) or epoch):
+        for line in owner_lines(c.get("body"), OWNER_ROUNDS):
+            entry = {"author": c.get("author"), "url": c.get("url"),
+                     "source": "formal review" if c.get("formal") else "comment", "line": line[:MAX_LINE]}
+            m = rounds_entry(line)
+            if m:
+                entry.update(rounds=m[0], state=m[1])
+            if not m:
+                entry.update(status="malformed", detail="not of the form OWNER-ROUNDS: <n> for <the unsafe state>")
+            elif c.get("formal"):
+                entry.update(status="not_binding", detail="a formal review, which the gates never count")
+            elif kind == "github" and c.get("association") == "OWNER":
+                entry.update(status="counted", basis="the repository's OWNER")
+            else:
+                if not owners:
+                    owners.append(read_scope_owners(forge, kind, pr))
+                guide, names = owners[0]
+                author = vd.text(c.get("author"))
+                if guide["status"] == "unknown":
+                    entry.update(status="unknown", detail=f"the Scope owners line could not be read: {guide['detail']}")
+                elif author and author.lower() in names:
+                    entry.update(status="counted", basis=f"named in the Scope owners line on {guide['base']}")
+                else:
+                    entry.update(status="not_binding", detail=(
+                        f"{author or 'an unknown account'} is not "
+                        + ("the repository's OWNER and not " if kind == "github" else "")
+                        + f"named in the Scope owners line of the guide on {guide['base']}"))
+            found.append(entry)
+    return found
+
+
 def gates(args, forge, kind, owner, repo, number):
     pr = read_pull(forge, kind, number)
     state = {"name": "state", "state": pr["state"], "status": "passed" if pr["state"] == "open" else "failed"}
     if pr["state"] != "open":
         state["detail"] = "already merged" if pr["state"] == "merged" else "closed without merging"
     draft, basis = draft_state(kind, pr, args.draft_prefix or GITEA_DRAFT_PREFIXES)
+    items = vd.comment_items(forge, number)
+    reviews = review_gate(args, forge, kind, number, pr, items)
+    try:
+        risks, complete = owner_risk(items, reviews)
+        unread = None
+    except Exception as e:  # a forge value of a shape the reader did not expect: pending, never "no line"
+        risks, complete, unread = [], False, type(e).__name__
+    if reviews["status"] != "failed":
+        unreadable = unreadable_comments(items, kind)
+        if unreadable:
+            reviews.update(status="pending", detail=f"{unreadable}, so a review may be missed: retry")
+        elif not complete:
+            reviews.update(status="pending", detail="a counted review's text could not be read"
+                           + (f" ({unread})" if unread else "") + ": retry")
     checks = [state, {"name": "draft", "draft": draft, "basis": basis, "status": "failed" if draft else "passed"},
-              review_gate(args, forge, kind, number, pr), ci_gate(args, forge, kind, pr)]
+              reviews, ci_gate(args, forge, kind, pr)]
     statuses = {c["status"] for c in checks}
     status = "not_ready" if "failed" in statuses else "pending" if "pending" in statuses else "ready"
+    if status == "ready" and risks:
+        status = "person_merge_only"
     doc = {"status": status, "ready": status == "ready",
            "pr": {"forge": kind, "repo": f"{owner}/{repo}", "number": number, "url": pr["url"], "head_sha": pr["head"],
                   "state": pr["state"], "draft": draft, "base_branch": pr["base"]},
            "checks": checks}
-    return doc, {"ready": EXIT_READY, "pending": EXIT_PENDING}.get(status, EXIT_NOT_READY)
+    if risks:
+        doc["owner_risk"] = risks
+    try:
+        rounds = owner_rounds(forge, kind, pr, items)
+    except Exception as e:  # information only: a surprise here never changes the answer
+        rounds = [{"status": "unknown", "detail": f"the OWNER-ROUNDS lines could not be read ({type(e).__name__})"}]
+    if rounds:
+        doc["owner_rounds"] = rounds
+    return doc, {"ready": EXIT_READY, "pending": EXIT_PENDING,
+                 "person_merge_only": EXIT_PERSON_MERGE}.get(status, EXIT_NOT_READY)
 
 
 # ---------------------------------------------------------------- waiting for the external review
@@ -605,11 +787,26 @@ def scope_owners(forge, kind, pr):
     to do. The operator chooses the accounts; the command writes nothing."""
     if kind == "github":
         return None
+    return read_scope_owners(forge, kind, pr)[0]
+
+
+def read_scope_owners(forge, kind, pr):
+    """The one reading of whom the guide on the base branch names as scope owners, on any forge:
+    (entry, names). ENTRY is request-review's report; NAMES the accounts of a named line, lowercased
+    (the line separates them by commas or spaces; a leading @ and backticks are dropped)."""
+    entry, value = scope_owners_entry(forge, kind, pr)
+    names = set()
+    if entry["status"] == "named":
+        names = {n.strip("@`").lower() for n in re.split(r"[,\s]+", value)} - {""}
+    return entry, names
+
+
+def scope_owners_entry(forge, kind, pr):
     base = pr.get("base")
     entry = {"status": "unknown", "guide": GUIDE, "base": base}
     if not vd.text(base):
         entry["detail"] = "the pull request names no base branch"
-        return entry
+        return entry, ""
     ref = urllib.parse.quote(base, safe="")
     try:
         if kind == "gitlab":
@@ -619,19 +816,19 @@ def scope_owners(forge, kind, pr):
         content = raw.get("content") if isinstance(raw, dict) else None
         if not isinstance(content, str):
             entry["detail"] = "the forge's answer for the guide has no content"
-            return entry
+            return entry, ""
         # strict: line breaks are allowed; any other character outside base64 makes the answer unreadable
         text = base64.b64decode(re.sub(r"[\r\n]", "", content), validate=True).decode("utf-8")
     except vd.NotFound:
         text = None  # no guide on the base branch
     except Exception as e:  # information only: an outage or a surprise here never blocks the request
         entry["detail"] = f"the guide could not be read ({type(e).__name__})"
-        return entry
+        return entry, ""
     m = SCOPE_OWNERS.search(text or "")
     value = m.group(1).strip() if m else ""
     if value and not value.startswith("<"):
         entry.update(status="named", accounts=value[:200])
-        return entry
+        return entry, value
     found = ("no review guide" if text is None else "the guide is empty" if not text.strip() else
              "no Scope owners line in the guide" if not m else
              "the guide's Scope owners line is still the template's placeholder" if value else
@@ -639,7 +836,7 @@ def scope_owners(forge, kind, pr):
     entry.update(status="missing", detail=(
         f"{found} on {base}: on this forge a repeat review counts a disposition only from an account named there. "
         "Ask the operator which accounts to name, and land the line on the base branch before the first disposition"))
-    return entry
+    return entry, ""
 
 
 def request_review(args, forge, kind, owner, repo, number, token, opener, clock, sleep):
@@ -1640,8 +1837,14 @@ def summary(command, doc):
     for c in doc["checks"]:
         if c["name"] == "reviews":
             reasons += [f"review {r['review']} {r['status']}" for r in c["reviews"] if r["status"] != "ready"]
+            if c.get("detail"):
+                reasons.append(f"reviews {c['status']} ({c['detail']})")
         elif c["status"] != "passed":
             reasons.append(f"{c['name']} {c['status']}" + (f" ({c['detail']})" if c.get("detail") else ""))
+    if doc["status"] == "person_merge_only":
+        held = sorted({r["review"] for r in doc["owner_risk"]})
+        return (f"gates: ready for a person's merge only at {doc['pr']['head_sha']}: OWNER-RISK in review "
+                + ", ".join(held) + "; no merge follows from this answer by itself: tell the person")
     return f"gates: {doc['status']} at {doc['pr']['head_sha'][:12]}" + (": " + "; ".join(reasons) if reasons else "")
 
 

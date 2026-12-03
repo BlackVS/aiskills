@@ -5,7 +5,7 @@ was run.
 
 Run: python3 -m unittest tests/test_forge_gates.py
 """
-import base64, datetime, http.client, io, json, socket, pathlib, shutil, subprocess, sys, tempfile, unittest, urllib.error, urllib.parse
+import base64, datetime, http.client, io, json, socket, pathlib, shutil, subprocess, sys, tempfile, unittest, unittest.mock, urllib.error, urllib.parse
 
 from tests.test_install import ROOT
 from tests import test_verify_delivery as tvd  # the module, so its test cases are not collected twice here
@@ -1210,6 +1210,380 @@ class PostContract(Gates):
         self.assertEqual(code, 4)
         self.assertIn("may or may not have been posted", doc["error"]["message"])
         self.assertEqual(len(self.posts()), 1, "a write is never retried")
+
+
+RISK = "OWNER-RISK: a stopped write leaves the index stale until the next start CHANGELOG: An interrupted write may leave the index stale."
+ROUNDS = "OWNER-ROUNDS: 2 for a stopped write leaves the index stale"
+CONTROL = "OWNER-RISK: a second unsafe state, in the counted local review CHANGELOG: A second sentence."
+
+
+def with_line(body, line, before="\nRISK\nLOW\n"):
+    """A review BODY with LINE added after its RISK section."""
+    return body + line + "\n" if body.endswith(before) else body + "\n" + line + "\n"
+
+
+class OwnerLinesContract(Gates):
+    """gates reads the owner's lines of the review rule: OWNER-RISK: in a counted review makes the
+    answer ready for a person's merge only (exit 5); OWNER-ROUNDS: lines are reported, never a
+    verdict. Every case here fails on 1.49.2, which reads neither line."""
+
+    def risk_on_external(self, line=RISK):
+        c = self.external_at_head()
+        c["body"] = with_line(c["body"], line)
+        self.publish_comments()
+        return c
+
+    def control(self):
+        """The control of a case where a line must not count: the counted local review carries a line
+        of its own, so the answer is exit 5 with that line alone (and 1.49.2, which reads no line,
+        fails the case)."""
+        c = self.comments[1]
+        if CONTROL not in c["body"]:
+            c["body"] = with_line(c["body"], CONTROL)
+        self.publish_comments()
+
+    def assert_control_only(self, code, doc):
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"), json.dumps(doc, indent=1))
+        self.assertEqual([(r["review"], r["line"]) for r in doc["owner_risk"]], [("local", CONTROL)])
+
+    def guide_file(self, text, status=200):
+        path = ".agents/skills/custom-codereview-guide/SKILL.md"
+        route = (f"{self.repo}/repository/files/{urllib.parse.quote(path, safe='')}?ref=main" if self.forge == "gitlab"
+                 else f"{self.repo}/contents/{path}?ref=main")
+        body = {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64"} if status == 200 else {}
+        self.fake.set(route, body, status)
+
+    def guide_reads(self):
+        return [r for r in self.fake.requests if "custom-codereview-guide" in r["url"]]
+
+    # ---- OWNER-RISK:
+    def test_a_counted_review_with_the_risk_line_is_ready_for_a_persons_merge_only(self):
+        c = self.risk_on_external()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], doc["ready"]), (5, "person_merge_only", False), json.dumps(doc, indent=1))
+        self.assertEqual([c_["status"] for c_ in doc["checks"]], ["passed"] * 4, "every check passed")
+        self.assertEqual(doc["owner_risk"], [{"review": "external", "url": self.review_of(doc)["url"],
+                                              "author": "maintainer", "line": RISK}])
+        first = self.output.strip().splitlines()[-1]
+        self.assertTrue(first.startswith(f"gates: ready for a person's merge only at {HEAD}"), first)
+        self.assertIn("OWNER-RISK in review external", first)
+
+    def test_the_local_review_counts_as_well(self):
+        c = self.comments[1]
+        c["body"] = with_line(c["body"], RISK)
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, [r["review"] for r in doc["owner_risk"]]), (5, ["local"]))
+
+    def test_the_risk_line_in_a_review_carried_over_a_base_only_update(self):
+        self.external_at_head()["body"] = with_line(review("example-bot", OLD), RISK)
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.review_of(doc).get("carried_from")), (5, "person_merge_only", OLD))
+
+    def test_the_risk_line_in_a_stale_review_does_not_count(self):
+        self.external_at_head()["body"] = with_line(review("example-bot", OLD), RISK)
+        self.publish_comments()
+        self.set_diff(OLD, OTHER_DIFF)
+        self.control()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.review_of(doc)["status"]), (3, "not_ready", "stale"))
+        self.assertEqual([r["line"] for r in doc["owner_risk"]], [CONTROL], "reported, from the counted review only")
+
+    def test_the_risk_line_of_an_untrusted_author_does_not_count(self):
+        self.comment(with_line(review("example-bot", HEAD), RISK), author="stranger", minutes=-5, association="NONE")
+        self.control()
+        self.assert_control_only(*self.gates())
+
+    def test_the_risk_line_in_a_comment_that_is_not_a_review_does_not_count(self):
+        self.comment("Noting for the owner:\n\n" + RISK + "\n", minutes=-5)
+        self.comment("> " + RISK + "\n\nQuoting the line above.\n", author="stranger", minutes=-4, association="NONE")
+        self.control()
+        self.assert_control_only(*self.gates())
+
+    def test_a_newer_review_of_the_head_without_the_line_replaces_one_with_it(self):
+        self.risk_on_external()
+        self.comment(review("example-bot", HEAD), minutes=-5)
+        self.control()
+        self.assert_control_only(*self.gates())
+
+    def test_the_token_later_in_a_line_is_not_the_line(self):
+        for name, text in [("mid-sentence", "The rule says that an OWNER-RISK: line asks for a person's merge."),
+                           ("after a word in a code span", "`see OWNER-RISK: <state>` for the line's form."),
+                           ("after a word in another script", "Примітка OWNER-RISK: the saved index is stale")]:
+            with self.subTest(name):
+                self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
+                self.control()
+                self.assert_control_only(*self.gates())
+
+    def test_no_fence_hides_the_line(self):
+        """The risk line counts wherever it starts a line: no reader of fences can fall out of step with
+        Markdown and hide it. The first two texts are the ones the architect's review of 30ffce32 found
+        hidden; a fenced example of the line counts too."""
+        for name, text in [("a code span of three backticks, then a real block",
+                            "```gates``` returned ready\n" + RISK + "\n```sh\ncmd\n```"),
+                           ("a fence ended by its quote, then a real block",
+                            "> ```\n> quoted code\n\n" + RISK + "\n```\ncmd\n```"),
+                           ("closed fence", "```\n" + RISK + "\n```"),
+                           ("closed tilde fence in a quote", "> ~~~~\n> " + RISK + "\n> ~~~~")]:
+            with self.subTest(name):
+                self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
+                self.publish_comments()
+                code, doc = self.gates()
+                self.assertEqual((code, doc["status"]), (5, "person_merge_only"), name)
+                self.assertEqual([r["review"] for r in doc["owner_risk"]], ["external"], name)
+
+    def test_the_markers_before_the_line_and_an_unclosed_fence_do_not_hide_it(self):
+        for name, text in [("quoted", "> " + RISK), ("bullet", "- " + RISK), ("bold", "**OWNER-RISK:** the state"),
+                           ("heading", "### " + RISK), ("numbered item", "1. " + RISK), ("numbered in a quote", "> 12) " + RISK),
+                           ("nested numbered items", "1. 1. OWNER-RISK: the saved index is stale"),
+                           ("mixed nesting", "> 2) - 1. " + RISK), ("a date before it", "2026-12-02 " + RISK),
+                           ("a circled digit", "\u2460 OWNER-RISK: the saved index is stale"),
+                           ("a Roman numeral", "\u2163. " + RISK), ("a full-width digit", "\uff13. " + RISK),
+                           ("single-mark emphasis", "*OWNER-RISK:* the state"), ("code span at the start", "`OWNER-RISK: <state>` the form"),
+                           ("unclosed fence", "```\n" + RISK),
+                           ("a closing line with text does not close", "```\nx\n``` not a close\n" + RISK)]:
+            with self.subTest(name):
+                self.external_at_head()["body"] = with_line(review("example-bot", HEAD), text)
+                self.publish_comments()
+                code, doc = self.gates()
+                self.assertEqual((code, doc["status"]), (5, "person_merge_only"), name)
+
+    def test_the_risk_line_never_loosens_another_answer(self):
+        self.risk_on_external()
+        self.pr["draft"] = True
+        self.publish_pr()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], len(doc["owner_risk"])), (3, "not_ready", 1))
+
+    # ---- OWNER-ROUNDS:
+    def test_rounds_from_an_account_named_in_scope_owners_are_counted_and_change_nothing(self):
+        self.risk_on_external()
+        self.guide_file("# Guide\n\nScope owners: @Planner, alice\n")
+        self.comment(ROUNDS + "\n", author="planner", minutes=-3, association="MEMBER")
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"), "the rounds never change the answer")
+        [r] = doc["owner_rounds"]
+        self.assertEqual((r["status"], r["rounds"], r["state"], r["author"], r["source"]),
+                         ("counted", 2, "a stopped write leaves the index stale", "planner", "comment"), json.dumps(r))
+        self.assertIn("Scope owners line on main", r["basis"])
+
+    def test_rounds_from_any_other_account_do_not_bind_and_name_it(self):
+        self.guide_file("Scope owners: alice\n")
+        self.comment(ROUNDS + "\n", author="stranger", minutes=-3, association="CONTRIBUTOR")
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (0, "ready"))
+        [r] = doc["owner_rounds"]
+        self.assertEqual(r["status"], "not_binding")
+        self.assertIn("stranger is not", r["detail"])
+
+    def test_rounds_when_the_guide_cannot_be_read_are_unknown(self):
+        self.guide_file("", status=500)
+        self.comment(ROUNDS + "\n", author="stranger", minutes=-3, association="CONTRIBUTOR")
+        code, doc = self.gates()
+        self.assertEqual((code, doc["owner_rounds"][0]["status"]), (0, "unknown"))
+
+    def test_a_quoted_or_malformed_rounds_line(self):
+        self.guide_file("Scope owners: alice\n")
+        self.comment("> " + ROUNDS + "\n\nThe owner wrote this.\n", author="alice", minutes=-4)
+        self.comment("OWNER-ROUNDS: two for the stale index\n", author="alice", minutes=-3)
+        code, doc = self.gates()
+        self.assertEqual([(r["status"], r["line"]) for r in doc["owner_rounds"]],
+                         [("malformed", "OWNER-ROUNDS: two for the stale index")], "a quote of a line is not the line")
+
+    def test_a_comment_without_its_text_makes_the_reviews_pending(self):
+        """A newer review of the head that carries the line arrives without its body: the selection would
+        skip it and count the older clean review, so the reviews check is pending, never ready."""
+        for body in (None, "", "  \n"):
+            with self.subTest(body=body):
+                c = self.comment(with_line(review("example-bot", HEAD), RISK), minutes=-5)
+                c["body"] = body
+                self.publish_comments()
+                code, doc = self.gates()
+                reviews = self.check(doc, "reviews")
+                self.assertEqual((code, doc["status"], reviews["status"]), (4, "pending", "pending"), json.dumps(doc, indent=1))
+                self.assertIn("came without its text", self.output)
+                self.comments.remove(c)
+                self.publish_comments()
+
+    def test_a_comment_the_selection_cannot_order_or_trust_makes_the_reviews_pending(self):
+        """A newer review of the head that carries the line arrives with a field the review selection
+        reads missing or of the wrong type: it would be ordered as the oldest, or not trusted, and the
+        older clean review would count. The reviews check is pending, never ready."""
+        cases = [("no creation time", lambda c: c.update(created_at=None)),
+                 ("an empty creation time", lambda c: c.update(created_at="")),
+                 ("a creation time that is not a time", lambda c: c.update(created_at="yesterday")),
+                 ("no author", lambda c: c.update(author=None) if self.forge == "gitlab" else c.update(user=None)),
+                 ("a blank author", lambda c: c.update(author={"username": " "}) if self.forge == "gitlab"
+                  else c.update(user={"login": " "})),
+                 ("an author that is not UTF-8", lambda c: c.update(author={"username": "\ud800"}) if self.forge == "gitlab"
+                  else c.update(user={"login": "\ud800"}))]
+        if self.forge == "github":
+            cases += [("no author association", lambda c: c.pop("author_association")),
+                      ("a blank author association", lambda c: c.update(author_association=" ")),
+                      ("an author association that is not UTF-8", lambda c: c.update(author_association="\ud800"))]
+        for name, spoil in cases:
+            with self.subTest(name):
+                c = self.comment(with_line(review("example-bot", HEAD), RISK), minutes=-5)
+                spoil(c)
+                self.publish_comments()
+                code, doc = self.gates()
+                reviews = self.check(doc, "reviews")
+                self.assertEqual((code, doc["status"], reviews["status"]), (4, "pending", "pending"), json.dumps(doc, indent=1))
+                self.assertIn("so a review may be missed", reviews["detail"])
+                self.comments.remove(c)
+                self.publish_comments()
+
+    def test_a_rounds_line_never_ends_the_report(self):
+        """A count too long for a number reads malformed; the answer and the exit code stay."""
+        base = self.gates()
+        self.comment("OWNER-ROUNDS: " + "9" * 5000 + " for the stale index\n", author="alice", minutes=-5)
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (base[0], base[1]["status"]))
+        self.assertEqual([r["status"] for r in doc["owner_rounds"]], ["malformed"])
+
+    def test_a_reader_that_raises_never_ends_the_report(self):
+        """The two readers of the owner's lines are guarded where gates calls them: the risk reader's
+        surprise makes the reviews check pending, the rounds reader's leaves the answer as it is."""
+        self.risk_on_external()
+        with unittest.mock.patch.object(fg, "owner_risk", side_effect=TypeError("a shape")):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.check(doc, "reviews")["status"]), (4, "pending", "pending"))
+        self.assertIn("(TypeError)", self.check(doc, "reviews")["detail"])
+        with unittest.mock.patch.object(fg, "owner_rounds", side_effect=ValueError("a shape")):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"))
+        self.assertEqual([(r["status"], "ValueError" in r["detail"]) for r in doc["owner_rounds"]], [("unknown", True)])
+
+    def test_rounds_are_parsed_from_the_first_marker_and_in_full(self):
+        self.guide_file("Scope owners: alice\n")
+        long_state = "a stopped write leaves the index stale " + "and the next start reads it " * 30
+        self.comment("OWNER-ROUNDS: example only: OWNER-ROUNDS: 2 for the stale index\n", author="alice", minutes=-5)
+        self.comment("OWNER-ROUNDS: 1000 for " + long_state.strip() + "\n", author="alice", minutes=-4)
+        self.comment("- **OWNER-ROUNDS:** 3 for the bold state**\n", author="alice", minutes=-3)
+        self.comment("OWNER-ROUNDS: 1 for a stale __init__\n", author="alice", minutes=-2)
+        self.comment("__OWNER-ROUNDS:__ 1 for a stale __init__\n", author="alice", minutes=-1)
+        code, doc = self.gates()
+        got = [(r["status"], r.get("rounds"), r.get("state")) for r in doc["owner_rounds"]]
+        self.assertEqual(got[0], ("malformed", None, None), "the first marker decides: an example is not a count")
+        self.assertEqual(got[1][:2], ("counted", 1000))
+        self.assertEqual(got[1][2], long_state.strip(), "the state is parsed in full, before the line is shortened")
+        self.assertLessEqual(len(doc["owner_rounds"][1]["line"]), fg.MAX_LINE)
+        self.assertEqual(got[2], ("counted", 3, "the bold state**"), "the state is reported as written")
+        self.assertEqual(got[3], ("counted", 1, "a stale __init__"))
+        self.assertEqual(got[4], ("counted", 1, "a stale __init__"), "a bold label does not touch the state")
+
+    def test_a_pull_request_without_the_lines_reads_as_before(self):
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (0, "ready"))
+        self.assertFalse({"owner_risk", "owner_rounds"} & set(doc))
+        self.assertEqual(self.guide_reads(), [], "the guide is read only for a rounds line that needs it")
+        self.assertEqual(self.output.strip().splitlines()[-1], f"gates: ready at {HEAD[:12]}")
+
+
+class GitHubOwnerLines(OwnerLinesContract, unittest.TestCase):
+    forge = "github"
+
+    def test_rounds_from_the_repositorys_owner_are_counted_without_the_guide(self):
+        self.comment(ROUNDS + "\n", author="maintainer", minutes=-3, association="OWNER")
+        code, doc = self.gates()
+        [r] = doc["owner_rounds"]
+        self.assertEqual((code, r["status"], r["basis"]), (0, "counted", "the repository's OWNER"))
+        self.assertEqual(self.guide_reads(), [])
+
+    def test_a_member_or_collaborator_is_not_the_owner(self):
+        self.guide_file("Scope owners: alice\n")
+        for assoc in ("MEMBER", "COLLABORATOR"):
+            self.comment(ROUNDS + "\n", author="helper", minutes=-3, association=assoc)
+        code, doc = self.gates()
+        self.assertEqual([r["status"] for r in doc["owner_rounds"]], ["not_binding", "not_binding"])
+
+    def test_rounds_in_a_formal_review_are_never_counted(self):
+        self.fake.set(f"{self.repo}/pulls/42/reviews", [
+            {"body": ROUNDS, "submitted_at": stamp(-3), "html_url": self.PR["github"] + "#pullrequestreview-1",
+             "user": {"login": "maintainer"}, "author_association": "OWNER"}])
+        code, doc = self.gates()
+        [r] = doc["owner_rounds"]
+        self.assertEqual((code, r["status"], r["source"]), (0, "not_binding", "formal review"))
+
+    def test_every_comment_under_the_counted_reviews_url_is_read(self):
+        """A listing that repeats the counted review's url (a page overlap, say) cannot swap its text
+        for another: the risk lines of every body under that url count."""
+        c = self.risk_on_external()
+        twin = dict(c, body=review("example-bot", HEAD), id=99, created_at=stamp(-1), updated_at=stamp(-1))
+        self.comments.append(twin)
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"), json.dumps(doc, indent=1))
+        self.assertEqual([r["line"] for r in doc["owner_risk"]], [RISK])
+
+    def test_a_long_line_that_does_not_match_is_read_in_linear_time(self):
+        """Each marker pattern takes the whitespace once: 100000 spaces took about 14 s with the two
+        adjacent whitespace runs of the first version; now they take milliseconds. The bound is loose
+        so that a slow runner never fails it."""
+        import time
+        for line in (" " * 100000 + "x", "1." * 50000 + "x", "> " * 50000 + "x", "*_" * 50000 + "x"):
+            for pattern in (fg.OWNER_RISK, fg.OWNER_ROUNDS):
+                start = time.perf_counter()
+                self.assertIsNone(pattern.match(line))
+                self.assertLess(time.perf_counter() - start, 2.0, pattern.pattern)
+
+    def test_a_counted_review_whose_text_cannot_be_found_is_pending(self):
+        self.risk_on_external()
+        real = fg.review_gate
+
+        def lost(*a, **kw):
+            gate = real(*a, **kw)
+            next(r for r in gate["reviews"] if r["review"] == "external")["url"] += "-elsewhere"
+            return gate
+
+        with unittest.mock.patch.object(fg, "review_gate", lost):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.check(doc, "reviews")["status"]), (4, "pending", "pending"))
+        self.assertIn("a counted review's text could not be read", self.output)
+
+    def test_the_lines_already_read_are_kept_when_another_review_is_lost(self):
+        self.risk_on_external()
+        self.control()
+        real = fg.review_gate
+
+        def lost(*a, **kw):
+            gate = real(*a, **kw)
+            next(r for r in gate["reviews"] if r["review"] == "external")["url"] += "-elsewhere"
+            return gate
+
+        with unittest.mock.patch.object(fg, "review_gate", lost):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (4, "pending"))
+        self.assertEqual([r["review"] for r in doc["owner_risk"]], ["local"])
+
+    def test_a_url_that_is_not_text_never_ends_the_report(self):
+        """A comment url that arrives as an object: on an ignored comment the answer stays; on the
+        counted review the reviews check is pending."""
+        self.risk_on_external()
+        c = self.comment("an ordinary comment", minutes=-5)
+        c["html_url"] = {"not": "a url"}
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (5, "person_merge_only"), json.dumps(doc, indent=1))
+        real = fg.review_gate
+
+        def odd(*a, **kw):
+            gate = real(*a, **kw)
+            next(r for r in gate["reviews"] if r["review"] == "external")["url"] = ["a", "list"]
+            return gate
+
+        with unittest.mock.patch.object(fg, "review_gate", odd):
+            code, doc = self.gates()
+        self.assertEqual((code, doc["status"], self.check(doc, "reviews")["status"]), (4, "pending", "pending"))
+
+
+class GiteaOwnerLines(OwnerLinesContract, unittest.TestCase):
+    forge = "gitea"
+
+
+class GitLabOwnerLines(OwnerLinesContract, unittest.TestCase):
+    forge = "gitlab"
 
 
 class GitHubGates(GatesContract, unittest.TestCase):
