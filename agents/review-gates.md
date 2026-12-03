@@ -79,14 +79,19 @@ each, the changed code was a guard.
 - **A closed criterion for a guard.** A guard is code that decides whether
   something passes: a check, a filter, a bound or a gate. A task that
   changes one states its criterion before the work as a finite table: the
-  inputs the guard reads on the plain path, by the kinds of value or the
-  states each can have. Anything the table leaves out is named as out of
+  inputs the guard reads on the plain path, each by the kinds of value or the
+  states each can have, by its spellings (other bytes for the same value,
+  such as an escape, leading zeros or a longer fraction), and by each place
+  it is repeated back, in an answer or a refusal, with the bound that holds
+  it there. Anything the table leaves out is named as out of
   scope, and a compound-fault state stays as the rule on failure paths below
   disposes it. "Never" or "no malformed value" without such a table is not
   an acceptance criterion. For example, a filter of who may read a message
   has as its table each state of the reader's membership (admitted,
   removed, re-added, added late, never admitted), crossed with each place a
-  message can show (a row, a fragment, a count).
+  message can show (a row, a fragment, a count); a time it takes has its
+  spellings (an offset, more fraction digits than the store keeps) and the
+  places it is echoed (the next page's call, a refusal).
 - **Old code beside the change.** A path the change does not add, but that
   reads the same inputs, is named in the bounds before the work: as inside
   the scope, or as a non-goal with its follow-up.
