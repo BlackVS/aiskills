@@ -195,6 +195,22 @@ account is not one, its line does not bind: the project names that account under
 opens no further round. A plain-path failure returns the pull request whatever
 the number.
 
+## A guard's table
+
+When a pull request changes a guard on a sensitive surface (the review gates'
+"The way into a review"), the review reads its table and its list of what was
+tried and not reached, meaning a cell that no test or probe got to. A cell the
+reviewer can try, it tries with a concrete value, and disposes the result as
+usual. A place it notices and does not try is named in the review as not
+reached; it is not reported as an uncovered improvement. A finding on a path
+the description names as a non-goal is a FOLLOW_UP, unless the change itself
+made that path worse, which is judged as any other finding.
+
+A pull request that changes a guard on a sensitive surface and carries no table
+gets one OBSERVATION, once per review and never repeated in a delta review:
+"the pull request changes a guard on a sensitive surface and carries no table".
+It is never a BLOCKER.
+
 ## Follow-ups are grouped per surface
 
 Every pull request has a fixed cost (a CI run, the reviews, the merge and the CI

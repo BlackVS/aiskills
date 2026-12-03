@@ -9,6 +9,14 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Changed
+
+- review-gates: five rules join "The way into a review" for a change to a
+  guard: a closed criterion as a table, old code beside the change named in
+  the bounds, a break-it pass before the first external request, the method
+  asked at the third return, and the task's non-goals carried in the
+  description. oh-code-review's dispositions say the reviewer's part.
+
 ### Fixed
 
 - verify-delivery: post-merge CI fails only on a failure word the forge

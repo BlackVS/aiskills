@@ -37,10 +37,13 @@ surface, not one task per finding. Large scope alone does not require a split:
 an L or XL task is split only where a reviewer could not read a part whole,
 into parts no finer than M.
 
-The way into a review. These three rules come from a trial of the process
-in four projects, where the external reviewer returned a pull request with a
-blocker after one or two local READY reviews on more than thirty pull
-requests; three of the projects came to the same rules on their own.
+The way into a review. The first three rules below come from a trial of
+the process in four projects, where the external reviewer returned a pull
+request with a blocker after one or two local READY reviews on more than
+thirty pull requests; three of the projects came to the same rules on their
+own. The five after them come from the pull requests returned most often
+since, one of them eight times, each time after two local READY reviews: in
+each, the changed code was a guard.
 
 - **The bounds before the work.** For a task on a sensitive surface, and
   for a task of size M and up, the threat model and the bounds are written
@@ -73,6 +76,40 @@ requests; three of the projects came to the same rules on their own.
   disposable target (a scratch repository, a throwaway hub, a test remote)
   and never against the real one; where no disposable target exists, the
   command is parse-checked and the description says that it was not run.
+- **A closed criterion for a guard.** A guard is code that decides whether
+  something passes: a check, a filter, a bound or a gate. A task that
+  changes one states its criterion before the work as a finite table: the
+  inputs the guard reads on the plain path, by the kinds of value or the
+  states each can have. Anything the table leaves out is named as out of
+  scope, and a compound-fault state stays as the rule on failure paths below
+  disposes it. "Never" or "no malformed value" without such a table is not
+  an acceptance criterion. For example, a filter of who may read a message
+  has as its table each state of the reader's membership (admitted,
+  removed, re-added, added late, never admitted), crossed with each place a
+  message can show (a row, a fragment, a count).
+- **Old code beside the change.** A path the change does not add, but that
+  reads the same inputs, is named in the bounds before the work: as inside
+  the scope, or as a non-goal with its follow-up.
+- **A break-it pass before the first external request.** For a guard on a
+  sensitive surface, the author, and the second local reader where one is
+  required, each try to refute the criterion with concrete values from its
+  table. The pull request lists what was tried and what was not reached,
+  meaning a cell that no test or probe got to. That list is empty before
+  the request, or each entry carries the scope owner's reason. A place a
+  reviewer notices and does not cover is tried then, not postponed to a
+  follow-up.
+- **The third return asks for the method.** At the third external return of
+  a pull request, and at every return after it, the scope owner is asked
+  which method continues, not whether one more round is allowed: split the
+  task, change the approach (for example, read the input once at the
+  boundary instead of at each use), or accept the risk. The owner's
+  `OWNER-ROUNDS:` line for a compound-fault state (`oh-code-review`,
+  `references/dispositions.md`) is one such answer.
+- **The frozen scope travels with the pull request.** The task's non-goals
+  are copied into the pull request's description as they stand, and
+  whoever writes a disposition for an external return reads them first. A
+  finding on a named non-goal is a FOLLOW_UP, unless the change itself made
+  that path worse, which is judged as any other finding.
 
 Rules:
 
