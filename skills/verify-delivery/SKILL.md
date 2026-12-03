@@ -360,11 +360,17 @@ One JSON document on stdout:
   something else.
 
 Within a check, an answer that cannot be read never passes. A comment of the
-pull request without its text, a readable creation time or its author (on
-GitHub, its author association where reviews are trusted by it; on GitLab, a
-system flag that is the boolean `false` or `true`) could hide a newer
-review, so the `reviewed_head` check is `pending` with that reason. A merge
-time that is not a time fails the `merge` check. Gitea's `"statuses": null`
+pull request without its text, a readable creation or edit time or its author
+(on GitHub, its author association where reviews are trusted by it; on
+GitLab, a system flag that is the boolean `false` or `true`) could hide a
+newer review or be a missing one, so the `reviewed_head` check is `pending`
+with that reason. It stays `failed` only where even every such comment could
+not make up the required count. If a retry reads the same, a person opens the
+comments on the forge and has the comment's author re-post it, or remove it,
+in the shape the forge documents. A merging account whose type the forge
+gave in another shape (GitLab's `bot` flag, a Gitea id that is not a number)
+leaves the `merge` check `pending`. A merge time that is not a time fails the
+`merge` check. Gitea's `"statuses": null`
 reads as no statuses yet. A CI run whose URL is not text is never evidence;
 the merge commit's URL stands in for it.
 

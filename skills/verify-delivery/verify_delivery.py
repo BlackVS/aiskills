@@ -220,12 +220,12 @@ class Forge:
     def page(self, data, key, path):
         """The page's list (under KEY when given), or Malformed when it is not a list of objects.
         Gitea answers a commit with no status yet with "statuses": null, which is no statuses."""
-        if key and self.kind == "gitea" and key == "statuses" and isinstance(data, dict) and data.get(key) is None:
+        if key and self.kind == "gitea" and key == "statuses" and isinstance(data, dict) and key in data and data[key] is None:
             return []
         try:
             return listed(data, key, path)
         except Refused as e:
-            raise Malformed(str(e))
+            raise Malformed(f"a forge answer is not of the shape it documents: {e}")
 
 
 def listed(data, key, path):
@@ -337,13 +337,18 @@ class GitLabForge(Forge):
         abbreviation is expanded only to a version's head, and only when it matches nothing else
         in either list, so a commit made to share it never stands in for a head that was pushed
         away. None without the versions."""
+        def sha(v, field):
+            s = v.get(field)
+            if not (isinstance(s, str) and re.fullmatch(r"[0-9a-fA-F]{40}", s)):
+                raise Malformed(f"a forge answer is not of the shape it documents (a GitLab {field} that is not a SHA)")
+            return s.lower()
+
         try:
-            heads = [(v.get("head_commit_sha") or "").lower()
-                     for v in super().pages(f"/merge_requests/{number}/versions")]
+            heads = [sha(v, "head_commit_sha") for v in super().pages(f"/merge_requests/{number}/versions")]
         except NotFound:
             return None
         try:
-            commits = [(c.get("id") or "").lower() for c in super().pages(f"/merge_requests/{number}/commits")]
+            commits = [sha(c, "id") for c in super().pages(f"/merge_requests/{number}/commits")]
         except NotFound:
             commits = []
         return heads, heads + commits
@@ -353,7 +358,10 @@ class GitLabForge(Forge):
         if data.get("compare_timeout"):
             # despite its name, GitLab sets it when the diff overflows its limits: lasting, not a timeout
             raise ValueError("the change is past GitLab's diff limits, so GitLab does not return it in full")
-        return data.get("diffs") or []
+        diffs = data.get("diffs")
+        if not isinstance(diffs, list):
+            raise Malformed("a forge answer is not of the shape it documents (a GitLab compare without its list of diffs)")
+        return diffs
 
     def same_tree(self, a, b):
         """Whether commits A and B have the same tree: a straight compare between them has no diffs.
@@ -598,23 +606,60 @@ def unreadable_comments(items, kind, association=True):
     judged by it, and on GitLab a system flag that is not
     the boolean false (a note is dropped as a system note only when it is true). The reviews check
     is then pending. A formal review is never counted, so its fields are not read here."""
+    reasons = unreadable_reasons(items, kind, association)
+    return reasons[0] if reasons else None
+
+
+def unreadable_reasons(items, kind, association=True):
+    """For each comment that unreadable_comments would name, its reason, in order. An edit time that
+    is not a time is one: the selector skips the edit-after-the-merge check without it."""
     def readable(v):  # the selector's own text check (a string that encodes as UTF-8), and not blank
         return text(v) is not None and bool(v.strip())
 
+    reasons = []
     for c in items:
         if c.get("formal"):
             continue
         if not readable(c.get("body")):
-            return "a comment came without its text"
-        if not (readable(c.get("created_at")) and when(c["created_at"])):
-            return "a comment came without a readable creation time"
-        if not readable(c.get("author")):
-            return "a comment came without its author"
-        if kind == "github" and association and not readable(c.get("association")):
-            return "a comment came without its author association"
-        if kind == "gitlab" and c.get("system") is not False:
-            return "a note came with a system flag that is not a boolean"
-    return None
+            reasons.append("a comment came without its text")
+        elif not (readable(c.get("created_at")) and when(c["created_at"])):
+            reasons.append("a comment came without a readable creation time")
+        elif not (readable(c.get("updated_at")) and when(c["updated_at"])):
+            reasons.append("a comment came without a readable edit time")
+        elif not readable(c.get("author")):
+            reasons.append("a comment came without its author")
+        elif kind == "github" and association and not readable(c.get("association")):
+            reasons.append("a comment came without its author association")
+        elif kind == "gitlab" and c.get("system") is not False:
+            reasons.append("a note came with a system flag that is not a boolean")
+    return reasons
+
+
+def unreadable_detail(reason):
+    """The reviews check's detail while an unreadable comment holds it pending: what to do now, and what a
+    person does when a retry gives the same answer."""
+    return (f"{reason}, so a review may be missed: retry; if a retry reads the same, a person opens the "
+            "comments on the forge and has the comment's author re-post it (or remove it) in the shape the forge "
+            "documents")
+
+
+def by_association(args, kind):
+    """Whether any required review is trusted by GitHub's author association (no author list for it
+    and no --trust-any-author): only then is a comment's association read."""
+    return kind == "github" and not args.trust_any_author and any(name not in args.review_authors for name, _ in args.reviews)
+
+
+def reviews_after_unreadable(status, ready, required, reasons, unsatisfiable=False):
+    """The reviews check's status once the unreadable comments are counted: pending while they could
+    hide a newer review or supply a missing one (READY plus unreadable reaches REQUIRED), else as it
+    was. A check that no comment can satisfy stays failed."""
+    if not reasons:
+        return status
+    if status != "failed":
+        return "pending"
+    if not unsatisfiable and ready + len(reasons) >= required:
+        return "pending"
+    return status
 
 
 def account_type(user, kind, bots):
@@ -629,10 +674,19 @@ def account_type(user, kind, bots):
     if kind == "gitlab":
         if user.get("bot") is None:
             return "unknown", "GitLab user record without a bot flag (it needs a token)"
+        if not isinstance(user["bot"], bool):
+            return UNREADABLE_ACCOUNT, "GitLab user record whose bot flag is not a boolean"
         return ("Bot" if user["bot"] else "User"), "GitLab user bot flag"
-    if (user.get("id") or 0) < 0:
+    uid = user.get("id")
+    if not isinstance(uid, int) or isinstance(uid, bool):
+        return UNREADABLE_ACCOUNT, "Gitea account without an integer id"
+    if uid < 0:
         return "Bot", "Gitea system account (negative id)"
     return "User", "Gitea has no bot flag; not listed with --bot-account"
+
+
+# An account whose type the forge gave in a shape it does not document: the merge check is pending.
+UNREADABLE_ACCOUNT = "unreadable"
 
 
 def ci_results(kind, merge_sha, forge, flaky):
@@ -880,7 +934,9 @@ def verify(args, forge, kind, number):
     if pr is None:
         raise UsageError(f"pull request {number} was not found (or the token cannot see it)")
     head = (pr.get("head") or {}).get("sha", "").lower()
-    merged = bool(pr.get("merged"))
+    merged = pr.get("merged")
+    if not isinstance(merged, bool):
+        raise Malformed("a forge answer is not of the shape it documents (the pull request's merged flag is not a boolean)")
     merged_at = pr.get("merged_at")
     merge_sha = (pr.get("merge_commit_sha") or "").lower()
     pr_url = pr.get("html_url") or ""
@@ -897,11 +953,9 @@ def verify(args, forge, kind, number):
     waiting = sum(r["status"] == "pending" for r in reviews)  # could still turn READY on a retry
     status = ("passed" if ready >= args.required_reviews else "pending" if ready + waiting >= args.required_reviews
               else "failed" if unsatisfiable else "pending" if not merged and pr.get("state") == "open" else "failed")
-    by_association = kind == "github" and not args.trust_any_author and any(
-        name not in args.review_authors for name, _ in args.reviews)
-    unreadable = unreadable_comments(items, kind, by_association) if status != "failed" else None
-    if unreadable:
-        status = "pending"
+    reasons = unreadable_reasons(items, kind, by_association(args, kind))
+    status = reviews_after_unreadable(status, ready, args.required_reviews, reasons, unsatisfiable)
+    unreadable = reasons[0] if reasons and status == "pending" else None
     reviewed_heads = sorted({head if r["at_final_head"] else r["sha"] for r in reviews if r["status"] == "ready"})
     checks.append({"name": "reviewed_head", "status": status, "head_sha": head, "head_url": head_url,
                    "reviewed_heads": reviewed_heads,
@@ -909,7 +963,7 @@ def verify(args, forge, kind, number):
                    "short_head_sha": "accepted" if args.accept_short_head_sha else "checked",
                    "required": args.required_reviews, "ready": ready, "reviews": reviews, "ignored": ignored})
     if unreadable:
-        checks[-1]["detail"] = f"{unreadable}, so a review may be missed: retry"
+        checks[-1]["detail"] = unreadable_detail(unreadable)
 
     # 2. merge
     user = pr.get("merged_by") or {}
@@ -930,13 +984,15 @@ def verify(args, forge, kind, number):
             problems.append("the forge does not say who merged")
         if not when(merged_at):
             problems.append("the forge does not say when it was merged")
-        if acct != "User" and not args.allow_bot_merge:
+        if acct != "User" and acct != UNREADABLE_ACCOUNT and not args.allow_bot_merge:
             problems.append(f"merged by a {acct} account; a person is required")
         if args.mergers and (user.get("login") or "").lower() not in args.mergers:
             problems.append("the merging account is not in the --merger allowlist")
         merge["status"] = "failed" if problems else "passed"
         if problems:
             merge["detail"] = "; ".join(problems)
+        elif acct == UNREADABLE_ACCOUNT and not args.allow_bot_merge:
+            merge.update(status="pending", detail=f"{basis}, so it is not known whether a person merged: retry")
     checks.append(merge)
 
     if not merged or not merge_sha:

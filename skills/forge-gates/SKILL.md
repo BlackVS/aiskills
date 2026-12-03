@@ -70,7 +70,8 @@ fails refuses the request and is never dropped. An outage gives the
 error document with exit 4 and a usage error exit 2, as for every command,
 and nothing is written then either. An answer that is not of the shape the
 forge documents gives the error document with the kind `malformed` and exit
-4, for every command, never a traceback and never ready. The checks:
+4 here, as in `gates` and `merge-check`, never a traceback and never ready.
+The checks:
 
 - `state`: the pull request is open (on GitLab `opened`; a `locked` one is
   being merged and refused).
@@ -196,7 +197,10 @@ Whether the current head is ready for a person to merge. `status` is `ready`
   when its API has the field, otherwise a title starting with `WIP:` or
   `[WIP]` (any case) counts as a draft. An installation with its own prefixes
   replaces them with `--draft-prefix` (repeatable). A draft flag that is not
-  a boolean leaves the check `pending`, with that reason.
+  a boolean leaves the check `pending`, with that reason, and so does a
+  GitHub answer without the flag or a Gitea one with neither the flag nor a
+  title. On GitLab either `draft` or `work_in_progress` decides; one of
+  them null or absent is left to the other.
 - `reviews`: the required reviews are `ready`. The latest trusted review that
   names the current head counts, even when a newer one names an older head; a
   newer review of the head always supersedes an earlier one. A review names
@@ -255,8 +259,11 @@ The owner's lines of the review rule (oh-code-review,
     already read are still reported. A comment that came without a value
     the review selection reads also makes the check `pending`, since a
     newer review could be lost that way: no body or an empty one, a
-    creation time that is not a time, no author, or on GitHub no author
-    association.
+    creation or edit time that is not a time, no author, or on GitHub no
+    author association where a review is trusted by it. The check stays
+    `not_ready` only where even every such comment could not make up the
+    required count. If a retry reads the same, a person has the comment
+    re-posted, or removed, in the shape the forge documents.
 - `OWNER-ROUNDS: <n> for <the unsafe state>`. Each such line in the pull
   request's comments is reported in `owner_rounds` with its author,
   `source`, `rounds` and `state`. It counts only where it starts a line,

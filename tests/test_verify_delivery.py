@@ -294,6 +294,7 @@ class Verify:
 
     def test_custom_review_pattern(self):
         self.comments().append({"id": 5, "user": {"login": "qa"}, "created_at": "2026-09-27T13:20:00Z",
+                                "updated_at": "2026-09-27T13:20:00Z",
                                 "html_url": "https://example.invalid/c/5",
                                 "body": f"QA passed at {HEAD}\n\nVERDICT\nREADY_FOR_HUMAN_MERGE\n"})
         code, doc = self.run_vd("--review", r"qa=QA passed at (?P<sha>[0-9a-f]{7,40})", authors=["--review-author", "qa=qa"])
@@ -302,7 +303,8 @@ class Verify:
 
     def test_a_review_pattern_must_capture_a_commit_sha(self):
         self.comments().append({"id": 6, "user": {"login": "qa"}, "author_association": "MEMBER",
-                                "created_at": "2026-09-27T13:20:00Z", "html_url": "https://example.invalid/c/6",
+                                "created_at": "2026-09-27T13:20:00Z", "updated_at": "2026-09-27T13:20:00Z",
+                                "html_url": "https://example.invalid/c/6",
                                 "body": "QA passed at ../../elsewhere\n\nVERDICT\nREADY_FOR_HUMAN_MERGE\n"})
         code, doc = self.run_vd("--review", r"qa=QA passed at (?P<sha>\S*)", authors=["--review-author", "qa=qa"])
         self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"))
@@ -1439,8 +1441,19 @@ class GitHub(Verify, RepairCases, unittest.TestCase):
         self.assertEqual({r["author_rule"] for r in self.check(doc, "reviewed_head")["reviews"]}, {"association"})
         forged = self.replace_external_with_forged()
         forged.pop("author_association")
+        # GitHub sends the association on every comment: without it the comment is unreadable, and with
+        # the local review READY it could still make up the two required, so the result is pending.
         code, doc = self.run_vd()
-        self.assertEqual(code, 3)
+        self.assertEqual((code, doc["verdict"]), (4, "pending"))
+        check = self.check(doc, "reviewed_head")
+        self.assertIn("author association missing not trusted", [i["reason"] for i in check["ignored"]])
+        self.assertIn("a person opens the comments on the forge", check["detail"])
+        # Where it could not make up the count (the local review no longer READY), the check fails as before.
+        for c in self.comments():
+            if c["body"].startswith("[oh-code-review"):
+                c["body"] = c["body"].replace("READY_FOR_HUMAN_MERGE", "RETURN_TO_IMPLEMENTATION")
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"))
         self.assertIn("author association missing not trusted",
                       [i["reason"] for i in self.check(doc, "reviewed_head")["ignored"]])
 

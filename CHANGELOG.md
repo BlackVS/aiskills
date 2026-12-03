@@ -21,6 +21,15 @@ content fixes inside existing skills. The current version is in `VERSION`.
   that is not text is never evidence. In `gates`, a draft flag that is not a
   boolean leaves the draft check `pending`, and the `person_merge_only`
   summary ends "ask the person".
+- verify-delivery and forge-gates: no read on a decision path defaults to a
+  pass any more. A comment without a readable edit time, a GitHub pull
+  request without its draft flag, a merging account of another shape, a
+  GitLab compare without its list of diffs or a version without its head
+  leave the check `pending` or give `malformed`. An unreadable comment that
+  could make up a missing review now holds a failing reviews check at
+  `pending`, and the detail says what a person does if a retry reads the
+  same. `gates` reads the author association only where a review is trusted
+  by it, as verify-delivery does.
 
 ## [1.50.0] - 2026-12-03
 

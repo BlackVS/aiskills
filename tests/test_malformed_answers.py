@@ -253,40 +253,147 @@ def gate_run(cls, scenario, mut):
         t.tearDown()
 
 
-def sweep(test, forge, run, reads):
-    """Run each mutation of READS through RUN; every outcome is a document, none a traceback."""
+# The mutations that may still end in exit 0, each with its reason. Every other mutation of a field
+# this sweep reads must not: a decision field the forge sent in another shape than it documents
+# leaves its check pending or failed. An entry that no longer ends in exit 0 fails the sweep too, so
+# the list stays the list of what is left. Kinds: a = absent, n = null, w = wrong.
+ALL, AN, A = "anw", "an", "a"
+DISPLAY = "only shown in the report, never part of a decision"
+NOT_COUNTED = "formal reviews are listed as ignored and never counted"
+TREE_FIRST = ("the head and the merge commit have the same tree, so the merged content is decided by "
+              "tree_equality: without the tree the check falls to the patch identity, which reads the real "
+              "diffs and passes on its own")
+PARENTS = "with equal trees the merge commit's parents and messages are not read for the decision (the rebase walk is not reached)"
+EMPTY_LIST = "an empty list is a valid answer; the CI is then read from the other listing of the same head, which is green"
+ALLOWED = {
+    ("vd-github", "pull", "state"): (ALL, "the merged flag decides; the state only explains an unmerged pull request"),
+    ("vd-gitea", "pull", "state"): (ALL, "the merged flag decides; the state only explains an unmerged pull request"),
+    ("vd-github", "pull", "merged_by.id"): (ALL, "GitHub's account type comes from merged_by.type; the id is read on Gitea only"),
+    ("vd-github", "comments", "*.html_url"): (ALL, DISPLAY),
+    ("vd-gitea", "comments", "*.html_url"): (ALL, DISPLAY),
+    ("vd-github", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("vd-gitea", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("vd-github", "formal reviews", "*"): (A, NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.body"): (AN, NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.submitted_at"): (ALL, NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.html_url"): (ALL, NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.user"): (AN, NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.author_association"): (ALL, NOT_COUNTED),
+    ("vd-github", "head commit", "tree"): (AN, TREE_FIRST),
+    ("vd-github", "head commit", "tree.sha"): (AN, TREE_FIRST),
+    ("vd-github", "merge commit", "tree"): (AN, TREE_FIRST),
+    ("vd-github", "merge commit", "tree.sha"): (AN, TREE_FIRST),
+    ("vd-gitea", "head commit", "commit"): (AN, TREE_FIRST),
+    ("vd-gitea", "head commit", "commit.tree"): (AN, TREE_FIRST),
+    ("vd-gitea", "head commit", "commit.tree.sha"): (AN, TREE_FIRST),
+    ("vd-gitea", "merge commit", "commit"): (AN, TREE_FIRST),
+    ("vd-gitea", "merge commit", "commit.tree"): (AN, TREE_FIRST),
+    ("vd-gitea", "merge commit", "commit.tree.sha"): (AN, TREE_FIRST),
+    ("vd-github", "merge commit", "html_url"): (ALL, DISPLAY),
+    ("vd-gitea", "merge commit", "html_url"): (ALL, DISPLAY),
+    ("vd-github", "merge commit", "parents"): (ALL, PARENTS),
+    ("vd-github", "merge commit", "parents.*"): (ALL, PARENTS),
+    ("vd-github", "merge commit", "parents.*.sha"): (ALL, PARENTS),
+    ("vd-gitea", "merge commit", "parents"): (ALL, PARENTS),
+    ("vd-gitea", "merge commit", "parents.*"): (ALL, PARENTS),
+    ("vd-gitea", "merge commit", "parents.*.sha"): (ALL, PARENTS),
+    ("vd-gitea", "merge commit", "commit.message"): (ALL, PARENTS),
+    ("vd-github", "check runs", "check_runs.*.name"): (ALL, DISPLAY),
+    ("vd-github", "check runs", "check_runs.*.html_url"): (ALL, DISPLAY),
+    ("vd-gitea", "statuses", "statuses.*.context"): (ALL, DISPLAY),
+    ("vd-gitea", "statuses", "statuses.*.target_url"): (ALL, DISPLAY),
+    ("vd-gitlab", "merge request", "squash_commit_sha"): (ALL, "read only when there is no merge commit; this merge has one"),
+    ("vd-gitlab", "merge request", "diff_refs"): (ALL, "the base is read only for a fast-forward; this merge has a merge commit"),
+    ("vd-gitlab", "merge request", "diff_refs.base_sha"): (ALL, "the base is read only for a fast-forward; this merge has a merge commit"),
+    ("vd-gitlab", "merge request", "merge_user"): (AN, "GitLab's merged_by, which it sends beside merge_user, names the same account"),
+    ("vd-gitlab", "merge request", "merge_user.id"): (ALL, "the run accepts a bot merge (--allow-bot-merge), so the account's type decides nothing"),
+    ("vd-gitlab", "user", "(whole answer)"): (ALL, "the run accepts a bot merge (--allow-bot-merge), so the account's type decides nothing"),
+    ("vd-gitlab", "user", "bot"): (ALL, "the run accepts a bot merge (--allow-bot-merge), so the account's type decides nothing"),
+    ("vd-gitlab", "notes", "*.id"): (ALL, DISPLAY),
+    ("vd-gitlab", "commit", "id"): (ALL, PARENTS),
+    ("vd-gitlab", "commit", "parent_ids"): (ALL, PARENTS),
+    ("vd-gitlab", "commit", "parent_ids.*"): (ALL, PARENTS),
+    ("vd-gitlab", "commit", "message"): (ALL, PARENTS),
+    ("vd-gitlab", "compare", "compare_timeout"): (AN, "GitLab sends compare_timeout only on some versions; absent or null reads as no timeout, another type is refused"),
+    ("vd-gitlab", "pipelines", "*.id"): (ALL, DISPLAY),
+    ("vd-gitlab", "pipelines", "*.web_url"): (ALL, DISPLAY),
+    ("gates-github", "pull", "merged"): (AN, "the state decides: a merged pull request is closed, and this one is open"),
+    ("gates-gitea", "pull", "merged"): (AN, "the state decides: a merged pull request is closed, and this one is open"),
+    ("gates-github", "pull", "base"): (AN, "the base is read only to carry a review of an older head over; this head has its own"),
+    ("gates-github", "pull", "base.ref"): (ALL, "the base is read only to carry a review of an older head over; this head has its own"),
+    ("gates-gitea", "pull", "base"): (AN, "the base is read only to carry a review of an older head over; this head has its own"),
+    ("gates-gitea", "pull", "base.ref"): (ALL, "the base is read only to carry a review of an older head over; this head has its own"),
+    ("gates-gitlab", "merge request", "target_branch"): (ALL, "the base is read only to carry a review of an older head over; this head has its own"),
+    ("gates-github", "pull", "title"): (ALL, "GitHub sends the draft flag; the title is read for it only on a Gitea without the field"),
+    ("gates-gitea", "pull", "title"): (ALL, "this Gitea sends the draft flag; the title is read for it only without the field"),
+    ("gates-gitlab", "merge request", "title"): (ALL, "GitLab sends its draft flags; the title is not read for them"),
+    ("gates-gitea", "pull", "draft"): (A, "a Gitea without the field is read from the title (a WIP: or Draft: prefix), as the skill documents"),
+    ("gates-gitlab", "merge request", "draft"): (AN, "GitLab sends the deprecated work_in_progress beside it, a boolean with the same value, and an older server sends draft null"),
+    ("gates-github", "pull", "html_url"): (ALL, DISPLAY),
+    ("gates-gitea", "pull", "html_url"): (ALL, DISPLAY),
+    ("gates-gitlab", "merge request", "web_url"): (ALL, DISPLAY),
+    ("gates-gitlab", "merge request", "head_pipeline.web_url"): (ALL, DISPLAY),
+    ("gates-github", "comments", "*.id"): (ALL, DISPLAY),
+    ("gates-gitea", "comments", "*.id"): (ALL, DISPLAY),
+    ("gates-gitlab", "comments", "*.id"): (ALL, DISPLAY),
+    ("gates-github", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("gates-gitea", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("gates-github", "check runs", "check_runs.*"): (A, EMPTY_LIST),
+    ("gates-github", "statuses", "statuses.*"): (A, EMPTY_LIST),
+    ("gates-github", "check runs", "check_runs.*.name"): (ALL, DISPLAY),
+    ("gates-github", "check runs", "check_runs.*.html_url"): (ALL, DISPLAY),
+    ("gates-github", "statuses", "statuses.*.context"): (ALL, DISPLAY),
+    ("gates-github", "statuses", "statuses.*.target_url"): (ALL, DISPLAY),
+    ("gates-gitea", "statuses", "statuses.*.context"): (ALL, DISPLAY),
+    ("gates-gitea", "statuses", "statuses.*.target_url"): (ALL, DISPLAY),
+}
+
+
+def sweep(test, name, run, reads):
+    """Run each mutation of READS through RUN: every outcome is a document, none a traceback, and none
+    ends in exit 0 unless ALLOWED names the field and the kind with its reason."""
     base, _ = run(None)
     test.assertFalse(base.startswith("TRACEBACK"), base)
-    hit = 0
+    hit, passed = 0, set()
     for read, (route, paths) in reads.items():
         for path in paths:
+            field = ".".join(path) or "(whole answer)"
+            kinds, reason = ALLOWED.get((name, read, field), ("", None))
             for kind in KINDS:
-                with test.subTest(forge=forge, read=read, field=".".join(path) or "(whole answer)", kind=kind):
+                with test.subTest(run=name, read=read, field=field, kind=kind):
                     res, hits = run((route, path, kind))
                     hit += bool(hits)
                     test.assertNotIn("TRACEBACK", res)
                     test.assertRegex(res, r"^exit [0234] ")
+                    if hits and res.startswith("exit 0"):
+                        passed.add((read, field, kind[0]))
+                        test.assertIn(kind[0], kinds, f"a mutated decision field ended in exit 0: {res}")
     test.assertGreater(hit, 20, "the sweep mutated almost nothing: the routes no longer match the stand-in forge")
+    for (run_name, read, field), (kinds, reason) in ALLOWED.items():
+        if run_name == name:
+            for k in kinds:
+                with test.subTest(run=name, read=read, field=field, kind=k, allowed=reason):
+                    test.assertIn((read, field, k), passed, "an allowed mutation no longer ends in exit 0: drop it")
 
 
 class MalformedAnswers(unittest.TestCase):
     def test_verify_delivery_github(self):
-        sweep(self, "github", lambda m: vd_run(tvd.GitHub, "confirmed", m), VD_READS)
+        sweep(self, "vd-github", lambda m: vd_run(tvd.GitHub, "confirmed", m), VD_READS)
 
     def test_verify_delivery_gitea(self):
-        sweep(self, "gitea", lambda m: vd_run(tvd.Gitea, "confirmed", m), VD_READS)
+        sweep(self, "vd-gitea", lambda m: vd_run(tvd.Gitea, "confirmed", m), VD_READS)
 
     def test_verify_delivery_gitlab(self):
-        sweep(self, "gitlab", lambda m: gl_run("merge_commit", m), GL_READS)
+        sweep(self, "vd-gitlab", lambda m: gl_run("merge_commit", m), GL_READS)
 
     def test_gates_github(self):
-        sweep(self, "github", lambda m: gate_run(tfg.GitHubGates, "ready", m), GATE_READS)
+        sweep(self, "gates-github", lambda m: gate_run(tfg.GitHubGates, "ready", m), GATE_READS)
 
     def test_gates_gitea(self):
-        sweep(self, "gitea", lambda m: gate_run(tfg.GiteaGates, "ready", m), GATE_READS)
+        sweep(self, "gates-gitea", lambda m: gate_run(tfg.GiteaGates, "ready", m), GATE_READS)
 
     def test_gates_gitlab(self):
-        sweep(self, "gitlab", lambda m: gate_run(tfg.GitLabGates, "ready", m), GATE_READS)
+        sweep(self, "gates-gitlab", lambda m: gate_run(tfg.GitLabGates, "ready", m), GATE_READS)
 
 
 if __name__ == "__main__":

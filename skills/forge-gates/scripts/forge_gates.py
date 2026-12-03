@@ -127,15 +127,22 @@ def read_pull(forge, kind, number):
         if kind == "gitlab":
             pr = forge.mr = vd.Forge.get(forge, f"/merge_requests/{number}")
             state = {"opened": "open", "locked": "open"}.get(pr.get("state"), pr.get("state"))
-            flags = [f for f in (pr.get("draft"), pr.get("work_in_progress")) if isinstance(f, bool)]
-            return {"state": state, "draft": any(flags) if flags else UNREADABLE,
+            # draft, and the deprecated work_in_progress beside it (an older server sends draft null): an
+            # absent or null one is left to the other, one of another type makes the flag unreadable
+            given = [pr[f] for f in ("draft", "work_in_progress") if pr.get(f) is not None]
+            readable = given and all(isinstance(f, bool) for f in given)
+            return {"state": state, "draft": any(given) if readable else UNREADABLE,
                     "head": (pr.get("sha") or "").lower(), "base": pr.get("target_branch"),
                     "title": pr.get("title") or "", "url": pr.get("web_url") or "", "raw": pr}
         pr = forge.get(f"/pulls/{number}")
     except vd.NotFound:
         raise vd.UsageError(f"pull request {number} was not found (or the token cannot see it)")
+    if "draft" in pr:
+        draft = pr["draft"] if isinstance(pr["draft"], bool) else UNREADABLE
+    else:  # GitHub always sends the flag; only a Gitea without the field falls back to the title
+        draft = UNREADABLE if kind == "github" or not isinstance(pr.get("title"), str) else None
     return {"state": "merged" if pr.get("merged") else pr.get("state"),
-            "draft": (pr["draft"] if isinstance(pr["draft"], bool) else UNREADABLE) if "draft" in pr else None,
+            "draft": draft,
             "head": ((pr.get("head") or {}).get("sha") or "").lower(), "base": (pr.get("base") or {}).get("ref"),
             "title": pr.get("title") or "", "url": pr.get("html_url") or "", "raw": pr}
 
@@ -147,6 +154,13 @@ UNREADABLE = "unreadable"
 def draft_state(kind, pr, prefixes):
     """(draft, basis); draft is UNREADABLE when the forge's flag is not a boolean."""
     if pr["draft"] == UNREADABLE:
+        if kind == "gitlab":
+            if any(pr["raw"].get(f) is not None for f in ("draft", "work_in_progress")):
+                return UNREADABLE, "the forge's draft flag is not a boolean (draft, work_in_progress)"
+            return UNREADABLE, "the forge sent no draft flag (draft, work_in_progress)"
+        if "draft" not in pr["raw"]:
+            return UNREADABLE, ("the forge sent no draft flag" if kind == "github"
+                                else "the forge sent no draft flag and no title to read one from")
         return UNREADABLE, "the forge's draft flag is not a boolean"
     if pr["draft"] is not None:
         return pr["draft"], "the forge's draft flag"
@@ -159,7 +173,7 @@ def draft_state(kind, pr, prefixes):
 
 def base_tip(forge, kind, branch):
     """The base branch's current tip SHA."""
-    if not branch:
+    if not isinstance(branch, str) or not branch:
         raise ValueError("the forge does not name the base branch")
     if kind == "gitlab":
         path = "/repository/branches/" + urllib.parse.quote(branch, safe="")
@@ -442,11 +456,12 @@ def gates(args, forge, kind, owner, repo, number):
         unread = None
     except Exception as e:  # a forge value of a shape the reader did not expect: pending, never "no line"
         risks, complete, unread = [], False, type(e).__name__
-    if reviews["status"] != "failed":
-        unreadable = vd.unreadable_comments(items, kind)
-        if unreadable:
-            reviews.update(status="pending", detail=f"{unreadable}, so a review may be missed: retry")
-        elif not complete:
+    reasons = vd.unreadable_reasons(items, kind, vd.by_association(args, kind))
+    status = vd.reviews_after_unreadable(reviews["status"], reviews["ready"], args.required_reviews, reasons)
+    if reasons and status == "pending":
+        reviews.update(status="pending", detail=vd.unreadable_detail(reasons[0]))
+    elif reviews["status"] != "failed":
+        if not complete:
             reviews.update(status="pending", detail="a counted review's text could not be read"
                            + (f" ({unread})" if unread else "") + ": retry")
     draft_check = {"name": "draft", "draft": draft, "basis": basis,
