@@ -213,7 +213,11 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    `push` counts (a branch or scheduled pipeline on the same commit does not):
    only `success` passes. `manual` and anything still queued, running or
    canceling is pending, and `failed`, `canceled` and `skipped` fail: a skipped pipeline ran
-   no job (a `[skip ci]` in the merge commit's message is enough). A failure fails. A failing check you
+   no job (a `[skip ci]` in the merge commit's message is enough). A failure fails, and only a
+   failure word the forge documents is one: GitHub's `failure`, `cancelled`, `timed_out`,
+   `action_required`, `stale` and `startup_failure`, Gitea's `error`, `failure` and `warning`, and
+   GitLab's `failed`, `canceled` and `skipped`. Any other value, a word the forge does not document or
+   one that cannot be read, is pending, so `--ci-repaired-by` never repairs it. A failing check you
    list with `--known-flaky` is reported separately as `failed: known flaky`,
    and the delivery is still **not confirmed**.
 

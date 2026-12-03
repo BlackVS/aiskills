@@ -11,6 +11,15 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ### Fixed
 
+- verify-delivery: post-merge CI fails only on a failure word the forge
+  documents (GitHub `failure`, `cancelled`, `timed_out`, `action_required`,
+  `stale`, `startup_failure`; Gitea `error`, `failure`, `warning`; GitLab
+  `failed`, `canceled`, `skipped`). Any other value, unreadable included, is
+  `pending`, so `--ci-repaired-by` no longer repairs a run that never
+  reported a failure. GitHub's later pull request counts as merged only when
+  its `merged_at` reads as a time with its offset. In verify-delivery and in
+  forge-gates' `gates`, a comment's creation or edit time without its offset
+  is no readable time, so the reviews check is `pending`.
 - verify-delivery and forge-gates: a forge answer that is not of the shape
   the forge documents (a field absent, null or of another type) gives the
   error kind `malformed` with exit 4 (`pending`) instead of a traceback, and

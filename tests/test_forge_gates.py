@@ -287,6 +287,23 @@ class GatesContract(Gates):
                          {"local": ("ready", True), "external": ("ready", True)})
         self.assertFalse(any("/compare" in r["url"] for r in self.fake.requests), "no identity is read for the head's own review")
 
+    def test_comment_times_without_their_offset_are_no_times(self):
+        """A time without its offset is no time the forge documents. Every comment's time without it (the
+        sweep's offsetless kind, which ordered them all alike and read ready): the reviews are pending.
+        One beside times with theirs: the answer is malformed, pending too. Never ready."""
+        original = [dict(c) for c in self.comments]
+        for name, which in (("every comment", None), ("the local review only", 1)):
+            with self.subTest(name):
+                self.comments[:] = [dict(c) for c in original]
+                for i, c in enumerate(self.comments):
+                    if which is None or i == which:
+                        c["created_at"] = c["updated_at"] = "2026-09-28T10:00:00"
+                self.publish_comments()
+                code, doc = self.gates()
+                self.assertEqual((code, doc["status"]), (4, "pending"), json.dumps(doc, indent=1))
+                if which is None:
+                    self.assertEqual(self.check(doc, "reviews")["status"], "pending")
+
     def test_a_newer_review_of_an_older_head_does_not_displace_the_heads(self):
         self.comment(review("example-bot", OLD, "RETURN_TO_IMPLEMENTATION"), minutes=-5)
         code, doc = self.gates()

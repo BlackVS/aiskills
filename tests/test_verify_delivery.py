@@ -1184,6 +1184,10 @@ class RepairCases:
         cases = {"no pull request": lambda p: p.clear(),
                  "a commit inside a pull request": lambda p: p.update(merge_commit_sha="d" * 40),
                  "an unmerged pull request": lambda p: p.update(merged=False, merged_at=None),
+                 # GitHub's listing says merged only by a merge time: any other text, or a time
+                 # without its offset, is no such time (the external review's case)
+                 "an unmerged pull request with a merge time that is no time": lambda p: p.update(merged=False, merged_at="unknown"),
+                 "an unmerged pull request with a merge time without its offset": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00"),
                  "the delivered pull request itself": lambda p: p.update(number=42),
                  "another base branch": lambda p: p.update(base={"ref": "release"})}
         for name, edit in cases.items():
@@ -1191,6 +1195,29 @@ class RepairCases:
                 self.fake = FakeForge(self.forge)
                 _, _, code, doc = self.failed_with_repair(pulls=edit)
                 self.assert_not_repaired(code, doc, "is not the merge commit of another merged pull request into main")
+
+    def test_a_ci_state_the_forge_does_not_document_is_pending_and_never_repaired(self):
+        # the external review's case: only the merge commit's answer is malformed, and the later commit's CI
+        # is green. A value the forge does not document is no failure it reported: check 4 is pending, and
+        # the later commit repairs nothing
+        if self.forge == "github":
+            cases = {"a completed run without a conclusion": dict(status="completed", conclusion=None),
+                     "a completed run whose conclusion is no word GitHub has": dict(status="completed", conclusion="unknown_state"),
+                     "a status word GitHub does not have": dict(status="unknown_state", conclusion="failure")}
+        else:
+            cases = {"a status of null": dict(status=None), "a status word Gitea does not have": dict(status="unknown_state")}
+        for name, edit in cases.items():
+            with self.subTest(name):
+                self.fake = FakeForge(self.forge)
+                runs = (self.fake.data["check_runs"]["check_runs"] if self.forge == "github"
+                        else self.fake.data["status"]["statuses"])
+                runs[0].update(edit)
+                self.repair()
+                code, doc = self.run_vd("--ci-repaired-by", LATER)
+                ci = self.check(doc, "post_merge_ci")
+                self.assertEqual((code, doc["verdict"], ci["status"], ci["repaired_by"]["status"]),
+                                 (4, "pending", "pending", "not used"), json.dumps(doc, indent=1))
+                self.assertNotIn("evidence", doc)
 
     def test_a_failed_check_still_failing_or_absent_on_the_later_commit(self):
         def still(runs):
@@ -2264,6 +2291,20 @@ class GitLabRepair(unittest.TestCase):
                          [{"kind": "post_merge_ci_repaired", "ref": green["web_url"]}])
         asked = [urllib.parse.unquote(r["url"]) for r in self.case.fake.requests]
         self.assertTrue(any(f"/repository/merge_base?refs[]={self.merged}&refs[]={LATER}" in u for u in asked))
+
+    def test_a_pipeline_status_gitlab_does_not_document_is_pending_and_never_repaired(self):
+        # only the merge commit's pipeline is malformed, and the later one is green: no failure GitLab
+        # reported, so check 4 is pending and the later commit repairs nothing
+        for status in (None, "unknown_state"):
+            with self.subTest(status=status):
+                self.serve()
+                body = json.dumps([{**self.pipeline, "status": status}]).encode()
+                self.case.fake.overrides[f"/pipelines?sha={self.merged}"] = lambda req, body=body: Response(200, body)
+                code, doc = self.run_vd("--ci-repaired-by", LATER)
+                ci = self.case.check(doc, "post_merge_ci")
+                self.assertEqual((code, doc["verdict"], ci["status"], ci["repaired_by"]["status"]),
+                                 (4, "pending", "pending", "not used"), json.dumps(doc, indent=1))
+                self.assertNotIn("evidence", doc)
 
     def test_without_the_flag_a_red_pipeline_stays_not_confirmed(self):
         self.serve()

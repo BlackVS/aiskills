@@ -44,18 +44,30 @@ DEFAULT_REVIEWS = [
 # The value is the first non-blank line after VERDICT: blank lines between them are allowed
 # (reviewers write both layouts), prose is not.
 DEFAULT_VERDICT = r"(?m)^[ \t]*VERDICT[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*READY_FOR_HUMAN_MERGE\b"
-GITHUB_PASS = {"success", "neutral", "skipped"}
 # GitHub author_association values that count as the repository trusting a review's author.
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+
+# The CI words of each forge, as its API reference documents them. Check 4 passes a run only on a pass
+# word and fails it only on a failure word; any other value, a word the forge does not document or one
+# that cannot be read, is pending: no failure the forge reported, so --ci-repaired-by never repairs it.
+# GitHub, "Check runs" (REST): a run that is not "completed" is pending whatever its conclusion holds;
+# a completed run's conclusion is one of success, neutral, skipped, failure, cancelled, timed_out,
+# action_required, stale and startup_failure.
+GITHUB_PASS = {"success", "neutral", "skipped"}
+GITHUB_FAIL = {"failure", "cancelled", "timed_out", "action_required", "stale", "startup_failure"}
+# Gitea, "Get a commit's combined status by branch/tag/commit reference" (CommitStatusState): pending,
+# success, error, failure, warning.
 GITEA_PASS = {"success"}
 GITEA_PENDING = {"pending"}
-# GitLab pipeline statuses. Only success passes: a skipped pipeline ran no job at all (a "[skip ci]"
-# in the merge commit's message is enough), unlike one skipped GitHub check. A manual one waits for
-# a person, so it is pending; failed, canceled and skipped fail.
+GITEA_FAIL = {"error", "failure", "warning"}
+# GitLab, "Pipelines API" (status). Only success passes: a skipped pipeline ran no job at all (a
+# "[skip ci]" in the merge commit's message is enough), unlike one skipped GitHub check. A manual one
+# waits for a person, so it is pending; failed, canceled and skipped fail.
 GITLAB_PASS = {"success"}
-PIPELINE = "pipeline"  # the name a GitLab pipeline without one is shown under
 GITLAB_PENDING = {"created", "waiting_for_resource", "preparing", "pending", "running", "scheduled",
                   "manual", "waiting_for_callback", "canceling"}
+GITLAB_FAIL = {"failed", "canceled", "skipped"}
+PIPELINE = "pipeline"  # the name a GitLab pipeline without one is shown under
 
 
 class UsageError(Exception):
@@ -535,6 +547,13 @@ def when(stamp):
         return None
 
 
+def moment(v):
+    """V as an aware datetime when it is a text holding a time with its offset, else None: a time
+    that decides something is never any other text."""
+    t = when(text(v))
+    return t if t is not None and t.tzinfo is not None else None
+
+
 def author_verdict(c, name, kind, authors, trust_any):
     """None when the comment's author may give review NAME, else the reason it may not."""
     if trust_any:
@@ -646,7 +665,8 @@ def unreadable_comments(items, kind, association=()):
 
 def unreadable_reasons(items, kind, association=()):
     """For each comment that unreadable_comments would name, its reason, in order. An edit time that
-    is not a time is one: the selector skips the edit-after-the-merge check without it."""
+    is not a time is one: the selector skips the edit-after-the-merge check without it. A time is read
+    with its offset (moment): one without it is no time the forge documents."""
     def readable(v):  # the selector's own text check (a string that encodes as UTF-8), and not blank
         return text(v) is not None and bool(v.strip())
 
@@ -656,9 +676,9 @@ def unreadable_reasons(items, kind, association=()):
             continue
         if not readable(c.get("body")):
             reasons.append("a comment came without its text")
-        elif not (readable(c.get("created_at")) and when(c["created_at"])):
+        elif not (readable(c.get("created_at")) and moment(c["created_at"])):
             reasons.append("a comment came without a readable creation time")
-        elif not (readable(c.get("updated_at")) and when(c["updated_at"])):
+        elif not (readable(c.get("updated_at")) and moment(c["updated_at"])):
             reasons.append("a comment came without a readable edit time")
         elif not readable(c.get("author")):
             reasons.append("a comment came without its author")
@@ -735,6 +755,14 @@ def account_type(user, kind, bots):
 UNREADABLE_ACCOUNT = "unreadable"
 
 
+def ci_result(state, passing, failing):
+    """passed, failed or pending: a run fails only on a failure the forge documents; a value the forge
+    does not document, unreadable included, is pending, never a failure a later commit could repair."""
+    if isinstance(state, str) and state in passing:
+        return "passed"
+    return "failed" if isinstance(state, str) and state in failing else "pending"
+
+
 def ci_results(kind, merge_sha, forge, flaky):
     """[{name, id, url, state, conclusion, result}] for the merge commit, result being
     passed / pending / failed / "failed: known flaky"."""
@@ -742,22 +770,19 @@ def ci_results(kind, merge_sha, forge, flaky):
     if kind == "github":
         for r in forge.pages(f"/commits/{merge_sha}/check-runs?filter=latest", key="check_runs"):
             done = r.get("status") == "completed"
-            ok = done and r.get("conclusion") in GITHUB_PASS
             runs.append({"name": r.get("name"), "id": r.get("id"), "url": r.get("html_url") or "",
                          "state": r.get("status"), "conclusion": r.get("conclusion"),
-                         "result": "passed" if ok else "pending" if not done else "failed"})
+                         "result": ci_result(r.get("conclusion"), GITHUB_PASS, GITHUB_FAIL) if done else "pending"})
     elif kind == "gitlab":
         for p in forge.pipelines(merge_sha)[:1]:
             state = p.get("status")
             runs.append({"name": p.get("name") or PIPELINE, "id": p.get("id"), "url": p.get("web_url") or "",
-                         "state": state, "conclusion": state,
-                         "result": "passed" if state in GITLAB_PASS else "pending" if state in GITLAB_PENDING else "failed"})
+                         "state": state, "conclusion": state, "result": ci_result(state, GITLAB_PASS, GITLAB_FAIL)})
     else:
         for s in forge.pages(f"/commits/{merge_sha}/status", key="statuses"):
             state = s.get("status") or s.get("state")
             runs.append({"name": s.get("context"), "id": s.get("id"), "url": s.get("target_url") or "",
-                         "state": state, "conclusion": state,
-                         "result": "passed" if state in GITEA_PASS else "pending" if state in GITEA_PENDING else "failed"})
+                         "state": state, "conclusion": state, "result": ci_result(state, GITEA_PASS, GITEA_FAIL)})
     for r in runs:
         if r["result"] == "failed" and r["name"] in flaky:
             r["result"] = "failed: known flaky"
@@ -901,7 +926,7 @@ def merged_pulls(forge, kind, sha):
             found.append({"number": p.get("number"), "url": p.get("html_url"),
                           "base": base.get("ref") if isinstance(base, dict) else None,
                           # GitHub's listing gives merged_at, Gitea's pull request the flag
-                          "merged": text(p.get("merged_at")) is not None if kind == "github" else p.get("merged") is True,
+                          "merged": moment(p.get("merged_at")) is not None if kind == "github" else p.get("merged") is True,
                           "merged_sha": p.get("merge_commit_sha")})
     return found
 
