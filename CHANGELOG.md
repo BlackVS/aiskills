@@ -91,6 +91,10 @@ content fixes inside existing skills. The current version is in `VERSION`.
     into `ready`. A project that keeps every such merge with a person keeps
     it by its own rule. Reinstall to update the review-gates block in the
     agent's instructions.
+  - A hands site: the prompt template is unchanged, so nothing is
+    re-rendered. The external reviewer reads the new rounds rule once the
+    site's copy of `oh-code-review` is this release's
+    (`consumers/openhands-review-hook/UPDATING.md`, "Every release").
 
 ## [1.49.2] - 2026-11-30
 
