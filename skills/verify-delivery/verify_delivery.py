@@ -1054,6 +1054,13 @@ def verify(args, forge, kind, number):
     if not merged:
         merge["status"] = "pending" if pr.get("state") == "open" else "failed"
         merge["detail"] = "not merged yet" if merge["status"] == "pending" else "closed without merging"
+    elif user.get("login") is not None and text(user["login"]) is None:
+        # every account rule compares the login, and a non-match passes --bot-account and the [bot]
+        # suffix: one that is not a UTF-8 text is read as no account at all, before any rule
+        merge.update(status="pending", account_type=UNREADABLE_ACCOUNT, merged_by=None,
+                     account_type_basis="the merging account's login is not a text the forge documents",
+                     detail="the forge sent the merging account's login in a shape it does not document, so it is "
+                            "not known who merged: retry")
     else:
         acct, basis = account_type(user, kind, args.bot_accounts)
         merge.update(account_type=acct, account_type_basis=basis)

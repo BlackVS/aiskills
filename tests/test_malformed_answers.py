@@ -67,7 +67,7 @@ def apply(node, path, kind):
             if not other_type(v, TYPED[kind]):
                 continue
             node[k] = copy.deepcopy(TYPED[kind])
-        elif kind == "surrogate":
+        elif kind == "unpaired":
             if not isinstance(v, str):
                 continue
             node[k] = v + "\ud800"
@@ -163,10 +163,12 @@ SCENARIOS = {
     "older head": lambda t: t.reviewed_only_at_older_head(),
     "rebase": lambda t: t.rebase_merge(),
 }
-KINDS = ("absent", "null", "wrong", *TYPED)
+# unpaired: a text with a lone UTF-16 surrogate appended, which JSON escapes and Python reads but no
+# UTF-8 text holds; served only where the field holds a text.
+KINDS = ("absent", "null", "wrong", *TYPED, "unpaired")
 
 
-def vd_run(cls, scenario, mut):
+def vd_run(cls, scenario, mut, extra=()):
     t = cls("test_confirmed_delivery")
     t.setUp()
     try:
@@ -176,7 +178,7 @@ def vd_run(cls, scenario, mut):
         out = io.StringIO()
 
         def run():
-            code = vd.main(["--pr", cfg["pr"], *cfg["args"], *cfg.get("authors", [])], env={cfg["env"]: str(t.token_file)},
+            code = vd.main(["--pr", cfg["pr"], *cfg["args"], *cfg.get("authors", []), *extra], env={cfg["env"]: str(t.token_file)},
                            stdout=out, stderr=io.StringIO(), opener=opener, sleep=lambda s: None)
             return code, json.loads(out.getvalue())
         return outcome(run), (opener.hits if mut else None)
@@ -213,7 +215,7 @@ def renamed(t):
         body["diffs"] = [dict(body["diffs"][1], renamed_file=True, new_path="moved.py", diff="", too_large=False)]
 
 
-def gl_run(name, mut):
+def gl_run(name, mut, bot=()):
     t = tvd.GitLab("test_each_merge_strategy_is_confirmed")
     t.setUp()
     try:
@@ -230,6 +232,7 @@ def gl_run(name, mut):
         opener = Mutator(t.fake, *mut) if mut else t.fake
         out = io.StringIO()
         extra = [] if name == "fast_forward" else ["--allow-bot-merge"]
+        extra += list(bot)
 
         def run():
             code = vd.main(["--pr", f"https://gitlab.example.org/acme/widgets/-/merge_requests/{t.mr['iid']}",
@@ -294,7 +297,7 @@ def gate_run(cls, scenario, mut):
 # leaves its check pending or failed. An entry that no longer ends in exit 0 fails the sweep too, so
 # the list stays the list of what is left. Kinds: a = absent, n = null, w = wrong, and the values of
 # another type a reader could take for a number, false or empty: f = false, t = true, z = 0, s = "",
-# l = [], d = {}.
+# l = [], d = {}; and u = a text with an unpaired surrogate.
 ALL, AN, A, N = "anwftzsld", "an", "a", "n"
 DISPLAY = "only shown in the report, never part of a decision"
 NOT_COUNTED = "formal reviews are listed as ignored and never counted"
@@ -315,27 +318,27 @@ TOKEN_BOT = ("may be absent: GitLab gives the bot flag only to a token that may 
 TIMEOUT = "GitLab sends compare_timeout only on some versions: absent reads as no timeout, and null or another type is refused"
 MERGED_BY = "GitLab's merged_by, which it sends beside merge_user, names the same account (one of the two must be sent)"
 ALLOWED = {
-    ("vd-github", "comments", "*.html_url"): ("anwftzld", DISPLAY),
+    ("vd-github", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
     ("vd-github", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
     ("vd-github", "formal reviews", "*"): (A, NOT_COUNTED),
-    ("vd-github", "formal reviews", "*.body"): ("anfzld", NOT_COUNTED),
-    ("vd-github", "formal reviews", "*.submitted_at"): ("anwftzld", NOT_COUNTED),
-    ("vd-github", "formal reviews", "*.html_url"): ("anwftzld", NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.submitted_at"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
     ("vd-github", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
-    ("vd-github", "formal reviews", "*.author_association"): ("anwftzld", NOT_COUNTED),
-    ("vd-github", "merge commit", "html_url"): ("anwftzld", DISPLAY),
+    ("vd-github", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
     ("vd-github", "merge commit", "parents"): (AN, NO_PARENT),
     ("vd-github", "merge commit", "parents.*"): (A, NO_PARENT),
-    ("vd-github", "check runs", "check_runs.*.name"): ("anwftzld", DISPLAY),
-    ("vd-github", "check runs", "check_runs.*.html_url"): ("anwftzld", DISPLAY),
-    ("vd-gitea", "comments", "*.html_url"): ("anwftzld", DISPLAY),
+    ("vd-github", "check runs", "check_runs.*.name"): ("anwftzldu", DISPLAY),
+    ("vd-github", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
     ("vd-gitea", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
-    ("vd-gitea", "merge commit", "html_url"): ("anwftzld", DISPLAY),
+    ("vd-gitea", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
     ("vd-gitea", "merge commit", "parents"): (AN, NO_PARENT),
     ("vd-gitea", "merge commit", "parents.*"): (A, NO_PARENT),
     ("vd-gitea", "merge commit", "commit.message"): (AN, NO_MESSAGE),
-    ("vd-gitea", "statuses", "statuses.*.context"): ("anwftzld", DISPLAY),
-    ("vd-gitea", "statuses", "statuses.*.target_url"): ("anwftzld", DISPLAY),
+    ("vd-gitea", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
+    ("vd-gitea", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
     ("vd-gitlab", "merge request", "squash_commit_sha"): (N, NULLABLE_SHA),
     ("vd-gitlab", "merge request", "diff_refs"): (N, NO_BASE),
     ("vd-gitlab", "merge request", "diff_refs.base_sha"): (N, NO_BASE),
@@ -348,7 +351,7 @@ ALLOWED = {
     ("vd-gitlab", "commit", "message"): (AN, NO_MESSAGE),
     ("vd-gitlab", "compare", "compare_timeout"): (A, TIMEOUT),
     ("vd-gitlab", "pipelines", "*.id"): ("anwftsld", DISPLAY),
-    ("vd-gitlab", "pipelines", "*.web_url"): ("anwftzld", DISPLAY),
+    ("vd-gitlab", "pipelines", "*.web_url"): ("anwftzldu", DISPLAY),
     ("vd-gitlab-rename", "compare", "diffs.*"): (A, "no diffs is a valid answer: a straight compare without them is equal trees, and the reviewed and merged changes are then both empty"),
     ("vd-gitlab-rename", "compare", "compare_timeout"): (A, TIMEOUT),
     ("vd-gitlab-any-ci", "merge request", "merge_commit_sha"): (N, NULLABLE_SHA + "; null is the documented fast-forward"),
@@ -366,28 +369,28 @@ ALLOWED = {
     ("vd-gitlab-person", "commit", "parent_ids.*"): (A, NO_PARENT),
     ("vd-gitlab-person", "commit", "message"): (AN, NO_MESSAGE),
     ("vd-gitlab-person", "pipelines", "*.id"): ("anwftsld", DISPLAY),
-    ("vd-gitlab-person", "pipelines", "*.web_url"): ("anwftzld", DISPLAY),
-    ("gates-github", "pull", "title"): ("anwftzld", TITLE_DISPLAY),
-    ("gates-github", "pull", "html_url"): ("anwftzld", DISPLAY),
+    ("vd-gitlab-person", "pipelines", "*.web_url"): ("anwftzldu", DISPLAY),
+    ("gates-github", "pull", "title"): ("anwftzldu", TITLE_DISPLAY),
+    ("gates-github", "pull", "html_url"): ("anwftzldu", DISPLAY),
     ("gates-github", "comments", "*.id"): ("anwftsld", DISPLAY),
     ("gates-github", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
     ("gates-github", "check runs", "check_runs.*"): (A, EMPTY_LIST),
-    ("gates-github", "check runs", "check_runs.*.name"): ("anwftzld", DISPLAY),
-    ("gates-github", "check runs", "check_runs.*.html_url"): ("anwftzld", DISPLAY),
+    ("gates-github", "check runs", "check_runs.*.name"): ("anwftzldu", DISPLAY),
+    ("gates-github", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
     ("gates-github", "statuses", "statuses.*"): (A, EMPTY_LIST),
-    ("gates-github", "statuses", "statuses.*.context"): ("anwftzld", DISPLAY),
-    ("gates-github", "statuses", "statuses.*.target_url"): ("anwftzld", DISPLAY),
+    ("gates-github", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
+    ("gates-github", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
     ("gates-gitea", "pull", "draft"): (A, "a Gitea without the field is read from the title (a WIP: or Draft: prefix), as the skill documents"),
-    ("gates-gitea", "pull", "title"): ("anwftzld", NOT_REACHED_TITLE),
-    ("gates-gitea", "pull", "html_url"): ("anwftzld", DISPLAY),
+    ("gates-gitea", "pull", "title"): ("anwftzldu", NOT_REACHED_TITLE),
+    ("gates-gitea", "pull", "html_url"): ("anwftzldu", DISPLAY),
     ("gates-gitea", "comments", "*.id"): ("anwftsld", DISPLAY),
     ("gates-gitea", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
-    ("gates-gitea", "statuses", "statuses.*.context"): ("anwftzld", DISPLAY),
-    ("gates-gitea", "statuses", "statuses.*.target_url"): ("anwftzld", DISPLAY),
+    ("gates-gitea", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
+    ("gates-gitea", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
     ("gates-gitlab", "merge request", "draft"): (AN, "GitLab sends the deprecated work_in_progress beside it, a boolean with the same value, and an older server sends draft null"),
-    ("gates-gitlab", "merge request", "title"): ("anwftzld", TITLE_DISPLAY),
+    ("gates-gitlab", "merge request", "title"): ("anwftzldu", TITLE_DISPLAY),
     ("gates-gitlab", "merge request", "web_url"): ("anwftzld", DISPLAY),
-    ("gates-gitlab", "merge request", "head_pipeline.web_url"): ("anwftzld", DISPLAY),
+    ("gates-gitlab", "merge request", "head_pipeline.web_url"): ("anwftzldu", DISPLAY),
     ("gates-gitlab", "comments", "*.id"): ("anwftsld", DISPLAY),
 }
 
@@ -419,6 +422,9 @@ def sweep(test, name, run, reads):
                     test.assertIn((read, field, k), passed, "an allowed mutation no longer ends in exit 0: drop it")
 
 
+BOT = ("--bot-account", "maintainer")
+
+
 class MalformedAnswers(unittest.TestCase):
     def test_verify_delivery_github(self):
         sweep(self, "vd-github", lambda m: vd_run(tvd.GitHub, "confirmed", m), VD_READS)
@@ -440,6 +446,17 @@ class MalformedAnswers(unittest.TestCase):
     def test_verify_delivery_gitlab_person_merge(self):
         # without --allow-bot-merge: the merging account's type decides
         sweep(self, "vd-gitlab-person", lambda m: gl_run("fast_forward", m), GL_READS)
+
+    # --bot-account names the merging account: the delivery is not confirmed, and no mutation of a
+    # text may make the account another one, so a non-match never passes.
+    def test_verify_delivery_github_bot_account(self):
+        sweep(self, "vd-github-bot", lambda m: vd_run(tvd.GitHub, "confirmed", m, BOT), VD_READS)
+
+    def test_verify_delivery_gitea_bot_account(self):
+        sweep(self, "vd-gitea-bot", lambda m: vd_run(tvd.Gitea, "confirmed", m, BOT), VD_READS)
+
+    def test_verify_delivery_gitlab_bot_account(self):
+        sweep(self, "vd-gitlab-bot", lambda m: gl_run("fast_forward", m, BOT), GL_READS)
 
     def test_gates_github(self):
         sweep(self, "gates-github", lambda m: gate_run(tfg.GitHubGates, "ready", m), GATE_READS)

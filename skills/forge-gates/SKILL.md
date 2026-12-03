@@ -68,11 +68,16 @@ author association, on GitLab the system flag) must have the type the forge
 documents before any filter or trust rule sees the comment: a comment that
 fails refuses the request and is never dropped. An outage gives the
 error document with exit 4 and a usage error exit 2, as for every command,
-and nothing is written then either. An answer not of the shape the forge
-documents, a listing page that is not a list of objects included, ends as
-the outcome `refused`, exit 3, naming the read: `request-review` reads
-strictly, where `gates` and `merge-check` give the kind `malformed` with
-exit 4. It is never a traceback, and nothing is written.
+and nothing is written then either. An answer to one of the reads the
+refusals stand on (the pull request with its labels, the comments, and the
+forge's labels) that is not of the shape the forge documents, a listing page
+that is not a list of objects included, ends as the outcome `refused`,
+exit 3, naming the read: `request-review` reads strictly, where `gates` and
+`merge-check` give the kind `malformed` with exit 4. It is never a
+traceback, and nothing is written. The count of READY reviews (`reviews`)
+and the scope owners line (`scope_owners`) are information: an answer there
+that cannot be read is reported as an error or as `unknown`, and never
+blocks the request.
 The checks:
 
 - `state`: the pull request is open (on GitLab `opened`; a `locked` one is

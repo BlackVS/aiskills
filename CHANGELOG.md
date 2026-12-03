@@ -44,8 +44,14 @@ content fixes inside existing skills. The current version is in `VERSION`.
   fast-forward; a merged one with neither `merge_user` nor `merged_by` is
   malformed. An empty diff is a pure rename or mode change only beside
   `too_large` and `collapsed` both `false`, and a file mode must be octal
-  text. forge-gates: SKILL.md says that `request-review` refuses (exit 3)
-  every answer not of the documented shape.
+  text. The merging account's login must be a UTF-8 text on every forge, or
+  the merge check is pending: a login with an unpaired surrogate no longer
+  passes `--bot-account` as another account. forge-gates: `gates` reads a
+  counted review's link as text. SKILL.md names the reads whose answer, when
+  not of the documented shape, makes `request-review` refuse (exit 3): the
+  pull request with its labels, the comments, and the forge's labels. The
+  count of READY reviews and the scope owners line are information and never
+  block the request.
 
 ## [1.50.0] - 2026-12-03
 

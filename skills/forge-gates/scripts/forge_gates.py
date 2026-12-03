@@ -389,14 +389,14 @@ def owner_risk(items, gate):
     risk line", and still reports the lines already read."""
     by_url = {}
     for c in items:
-        if isinstance(c.get("url"), str) and c["url"]:
+        if vd.text(c.get("url")):
             by_url.setdefault(c["url"], []).append(c)
     risks, complete = [], True
     for r in gate["reviews"]:
         if r["status"] != "ready":
             continue
         url = r.get("url")
-        found = by_url.get(url) if isinstance(url, str) else None
+        found = by_url.get(url) if vd.text(url) else None
         if not found:
             complete = False
             continue

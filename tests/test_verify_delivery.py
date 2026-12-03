@@ -363,6 +363,18 @@ class Verify:
         code, doc = self.run_vd("--merger", "someone-else")
         self.assertIn("allowlist", self.check(doc, "merge")["detail"])
 
+    def test_a_merger_login_that_is_not_text_is_no_account(self):
+        # the external review's reproduction on this forge: a lone surrogate after the login listed
+        # with --bot-account no longer matches it, and must not leave a person behind
+        self.fake.data["pull"]["merged_by"]["login"] = "maintainer\ud800"
+        for args in (["--bot-account", "maintainer"], [], ["--allow-bot-merge"], ["--merger", "maintainer"]):
+            with self.subTest(args=args):
+                code, doc = self.run_vd(*args)
+                self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+                merge = self.check(doc, "merge")
+                self.assertEqual((merge["status"], merge["account_type"], merge["merged_by"]), ("pending", "unreadable", None))
+                self.assertNotIn("evidence", doc)
+
     def test_tree_mismatch(self):
         merge = self.fake.data["git_commit_merge"]
         (merge.get("tree") or merge["commit"]["tree"])["sha"] = "1" * 40
@@ -1835,6 +1847,20 @@ class GitLab(unittest.TestCase):
         code, doc = self.run_vd("--allow-bot-merge")
         self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
         self.assertIn("neither merge_user nor merged_by", json.dumps(doc))
+
+    def test_a_merger_username_that_is_not_text_is_no_account(self):
+        # the external review's reproduction: the fast-forward request, its merger listed with
+        # --bot-account, and only merge_user.username changed by a JSON-escaped lone surrogate
+        self.load("fast_forward")
+        code, doc = self.run_vd("--bot-account", "maintainer")
+        self.assertEqual((code, self.check(doc, "merge")["account_type"]), (3, "Bot"))
+        self.mr["merge_user"]["username"] += "\ud800"
+        for args in (["--bot-account", "maintainer"], [], ["--allow-bot-merge"]):
+            with self.subTest(args=args):
+                code, doc = self.run_vd(*args)
+                self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+                merge = self.check(doc, "merge")
+                self.assertEqual((merge["status"], merge["account_type"]), ("pending", "unreadable"))
 
     def test_without_a_bot_flag_the_merger_is_not_taken_for_a_person(self):
         # the flag is on the user record only, and it needs a token: without it, the account is unknown
