@@ -265,7 +265,7 @@ GATE_READS = {
     "versions": (r"/versions([?]|$)", [[], ["*", "head_commit_sha"]]),
     "mr commits": (r"/merge_requests/42/commits([?]|$)", [[], ["*", "id"]]),
 }
-GATE_SCENARIOS = {"ready": lambda t: None, "older head": None}
+GATE_SCENARIOS = {"ready": lambda t: None, "older head": None, "no draft field": None}
 
 
 def gate_run(cls, scenario, mut):
@@ -279,6 +279,10 @@ def gate_run(cls, scenario, mut):
                 tfg.OLD, "0" * 40)
             t.set_diff(tfg.OLD, tfg.HEAD_DIFF)
             t.publish_comments()
+        elif scenario == "no draft field":
+            # a Gitea that sends no draft field: the title decides whether the head is a draft
+            del t.pr["draft"]
+            t.publish_pr()
         opener = Mutator(t.fake, *mut) if mut else t.fake
         out = io.StringIO()
         env = {t.ENV[t.forge]: str(t.token_file)}
@@ -303,7 +307,6 @@ DISPLAY = "only shown in the report, never part of a decision"
 NOT_COUNTED = "formal reviews are listed as ignored and never counted"
 EMPTY_LIST = "an empty list is a valid answer; the CI is then read from the other listing of the same head, which is green"
 TITLE_DISPLAY = "the forge sends its draft flag, so the title is only shown"
-NOT_REACHED_TITLE = "not reached in this scenario: the title is read for the draft flag only from a Gitea that sends no draft field"
 NO_PARENT = ("optional: absent, null or an empty list is a commit without a parent, which the content check fails "
              "(the skill's documented rule, pinned by test_no_identity_for_binary_or_parentless_merges); with equal trees "
              "the parent is not needed")
@@ -381,12 +384,17 @@ ALLOWED = {
     ("gates-github", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
     ("gates-github", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
     ("gates-gitea", "pull", "draft"): (A, "a Gitea without the field is read from the title (a WIP: or Draft: prefix), as the skill documents"),
-    ("gates-gitea", "pull", "title"): ("anwftzldu", NOT_REACHED_TITLE),
+    ("gates-gitea", "pull", "title"): ("anwftzldu", TITLE_DISPLAY),
     ("gates-gitea", "pull", "html_url"): ("anwftzldu", DISPLAY),
     ("gates-gitea", "comments", "*.id"): ("anwftsld", DISPLAY),
     ("gates-gitea", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
     ("gates-gitea", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
     ("gates-gitea", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
+    ("gates-gitea-no-draft", "pull", "html_url"): ("anwftzldu", DISPLAY),
+    ("gates-gitea-no-draft", "comments", "*.id"): ("anwftsld", DISPLAY),
+    ("gates-gitea-no-draft", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("gates-gitea-no-draft", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
+    ("gates-gitea-no-draft", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
     ("gates-gitlab", "merge request", "draft"): (AN, "GitLab sends the deprecated work_in_progress beside it, a boolean with the same value, and an older server sends draft null"),
     ("gates-gitlab", "merge request", "title"): ("anwftzldu", TITLE_DISPLAY),
     ("gates-gitlab", "merge request", "web_url"): ("anwftzld", DISPLAY),
@@ -463,6 +471,10 @@ class MalformedAnswers(unittest.TestCase):
 
     def test_gates_gitea(self):
         sweep(self, "gates-gitea", lambda m: gate_run(tfg.GiteaGates, "ready", m), GATE_READS)
+
+    def test_gates_gitea_without_the_draft_field(self):
+        # the title is a decision field here: every kind is served to it
+        sweep(self, "gates-gitea-no-draft", lambda m: gate_run(tfg.GiteaGates, "no draft field", m), GATE_READS)
 
     def test_gates_gitlab(self):
         sweep(self, "gates-gitlab", lambda m: gate_run(tfg.GitLabGates, "ready", m), GATE_READS)

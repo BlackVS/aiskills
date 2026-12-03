@@ -1789,6 +1789,16 @@ class GiteaGates(GatesContract, unittest.TestCase):
                 self.publish_pr()
                 code, doc = self.gates()
                 self.assertEqual((code, self.check(doc, "draft")["draft"]), (3 if draft else 0, draft))
+        # the external review's case: a title that is not a UTF-8 text (a JSON-escaped lone surrogate
+        # inside the prefix), or an empty one, is no title to read a draft from: pending, never ready
+        for title in ("W\ud800IP: Add the widget", ""):
+            with self.subTest(title=title):
+                self.pr["title"] = title
+                self.publish_pr()
+                code, doc = self.gates()
+                draft = self.check(doc, "draft")
+                self.assertEqual((code, doc["status"], draft["status"], draft["draft"]), (4, "pending", "pending", "unreadable"),
+                                 json.dumps(doc, indent=1))
 
     def test_draft_prefix_replaces_the_defaults(self):
         del self.pr["draft"]

@@ -140,7 +140,7 @@ def read_pull(forge, kind, number):
     if "draft" in pr:
         draft = pr["draft"] if isinstance(pr["draft"], bool) else UNREADABLE
     else:  # GitHub always sends the flag; only a Gitea without the field falls back to the title
-        draft = UNREADABLE if kind == "github" or not isinstance(pr.get("title"), str) else None
+        draft = UNREADABLE if kind == "github" or vd.text(pr.get("title")) is None else None
     return {"state": "merged" if pr.get("merged") else pr.get("state"),
             "draft": draft,
             "head": ((pr.get("head") or {}).get("sha") or "").lower(), "base": (pr.get("base") or {}).get("ref"),
