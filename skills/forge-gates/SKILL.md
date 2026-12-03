@@ -224,10 +224,14 @@ The owner's lines of the review rule (oh-code-review,
   (at the head, or carried over) carries the line, `status` is
   `person_merge_only`, `ready` is `false` and the exit code is 5. The pull
   request may be marked ready. The readiness check stops there: no merge
-  follows from this answer by itself, and the session tells the person
-  (who may merge then is the review rule's to say). A caller that merges
+  follows from this answer by itself, and it is where the session asks
+  the person. Who may merge then is the review rule's to say: a person,
+  or the project's coordinating session on the person's explicit word
+  about this pull request, given in that session's own conversation
+  (oh-code-review, `references/dispositions.md`). A caller that merges
   only on exit 0 stops without knowing the rule, and no option, variable or
-  comment turns the answer into `ready`. The summary line says "ready
+  comment turns the answer into `ready`, the session's record of the
+  person's word included. The summary line says "ready
   for a person's merge only" and names the head by its full SHA, and
   `owner_risk` lists each line with the review that holds it.
   - Only counted reviews are read: a line in a stale review, in an untrusted
@@ -544,4 +548,4 @@ What the check does not do:
 
 `gates` has one more: exit 5 (`person_merge_only`) when the head is otherwise
 ready but a counted review carries an `OWNER-RISK:` line. No merge follows
-from it by itself; the session tells the person.
+from it by itself; it is where the session asks the person.
