@@ -47,8 +47,10 @@ content fixes inside existing skills. The current version is in `VERSION`.
   text. The merging account's login must be a UTF-8 text on every forge, or
   the merge check is pending: a login with an unpaired surrogate no longer
   passes `--bot-account` as another account. forge-gates: `gates` reads a
-  counted review's link as text. SKILL.md names the reads whose answer, when
-  not of the documented shape, makes `request-review` refuse (exit 3): the
+  counted review's link as text, and Gitea's title, read for the draft check
+  when the draft field is absent, must be a non-empty UTF-8 text too, or the
+  check is pending. SKILL.md names the reads whose answer, when not of the
+  documented shape, makes `request-review` refuse (exit 3): the
   pull request with its labels, the comments, and the forge's labels. The
   count of READY reviews and the scope owners line are information and never
   block the request.

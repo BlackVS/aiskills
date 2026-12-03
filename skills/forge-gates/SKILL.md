@@ -206,8 +206,9 @@ Whether the current head is ready for a person to merge. `status` is `ready`
   replaces them with `--draft-prefix` (repeatable). A draft flag that is not
   a boolean leaves the check `pending`, with that reason, and so does a
   GitHub answer without the flag or a Gitea one with neither the flag nor a
-  title. On GitLab either `draft` or `work_in_progress` decides; one of
-  them null or absent is left to the other.
+  title that is a non-empty UTF-8 text. On GitLab either `draft` or
+  `work_in_progress` decides; one of them null or absent is left to the
+  other.
 - `reviews`: the required reviews are `ready`. The latest trusted review that
   names the current head counts, even when a newer one names an older head; a
   newer review of the head always supersedes an earlier one. A review names
