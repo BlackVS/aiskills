@@ -162,6 +162,8 @@ SCENARIOS = {
     "confirmed": lambda t: None,
     "older head": lambda t: t.reviewed_only_at_older_head(),
     "rebase": lambda t: t.rebase_merge(),
+    # the merge commit's CI failed and a later pull request's merge commit, green, repaired it
+    "repair": lambda t: (t.ci_fail(), t.repair()),
 }
 # unpaired: a text with a lone UTF-16 surrogate appended, which JSON escapes and Python reads but no
 # UTF-8 text holds; served only where the field holds a text.
@@ -186,6 +188,24 @@ def vd_run(cls, scenario, mut, extra=()):
         t.tearDown()
 
 
+L = tvd.LATER
+# --ci-repaired-by: the later merge commit, its ancestry, its pull request and its CI
+REPAIR_READS = {
+    # (of the later commit only html_url is read: its sha and tree are not listed)
+    "later commit": (rf"/git/commits/{L}$", [[], ["html_url"]]),
+    "ancestry": (rf"/compare/({M}\.\.\.{L}|{L}\.\.\.{M})", [[], ["status"], ["total_commits"], ["commits"]]),
+    "later pull": (rf"/commits/{L}/pulls?([?]|$)", [[], ["*"], ["*", "number"], ["*", "state"], ["*", "merged"],
+                                              ["*", "merged_at"], ["*", "merge_commit_sha"], ["*", "base"],
+                                              ["*", "base", "ref"], ["*", "html_url"], ["number"], ["state"],
+                                              ["merged"], ["merged_at"], ["merge_commit_sha"], ["base"],
+                                              ["base", "ref"], ["html_url"]]),
+    "later check runs": (rf"/commits/{L}/check-runs", [[], ["check_runs"], ["check_runs", "*"],
+                                                       ["check_runs", "*", "status"], ["check_runs", "*", "conclusion"],
+                                                       ["check_runs", "*", "name"], ["check_runs", "*", "html_url"]]),
+    "later statuses": (rf"/commits/{L}/status", [[], ["statuses"], ["statuses", "*"], ["statuses", "*", "status"],
+                                                 ["statuses", "*", "context"], ["statuses", "*", "target_url"]]),
+}
+
 GL_READS = {
     "merge request": (r"/merge_requests/\d+$", [[], ["state"], ["sha"], ["merge_commit_sha"], ["squash_commit_sha"],
                                                  ["diff_refs"], ["diff_refs", "base_sha"], ["merge_user"],
@@ -204,6 +224,22 @@ GL_READS = {
     "pipelines": (r"/pipelines\?", [[], ["*"], ["*", "status"], ["*", "id"], ["*", "web_url"]]),
     "versions": (r"/versions", [[], ["*", "head_commit_sha"]]),
 }
+# merge_user deleted: merged_by names the merging account
+GL_MERGED_BY_READS = {**GL_READS, "merge request": (GL_READS["merge request"][0], GL_READS["merge request"][1] + [
+    ["merged_by"], ["merged_by", "id"], ["merged_by", "username"]])}
+# a review naming an earlier head by an abbreviated SHA: the versions and the commits decide
+# (a version's id is not listed: no code reads it, only its head_commit_sha)
+GL_ABBREV_READS = {**GL_READS, "versions": (r"/versions", [[], ["*"], ["*", "head_commit_sha"]]),
+                   "mr commits": (r"/merge_requests/\d+/commits", [[], ["*"], ["*", "id"]])}
+GL_REPAIR_READS = {
+    # (a pipeline's sha is not listed: the forge filters the pipelines by ?sha=, and no code reads it)
+    "pipelines": (r"/pipelines\?", [[], ["*"], ["*", "status"], ["*", "id"], ["*", "web_url"]]),
+    "later merge requests": (rf"/repository/commits/{L}/merge_requests", [[], ["*"], ["*", "iid"], ["*", "state"],
+                                                                         ["*", "merge_commit_sha"], ["*", "squash_commit_sha"],
+                                                                         ["*", "sha"], ["*", "target_branch"], ["*", "web_url"]]),
+    "later commit": (rf"/repository/commits/{L}$", [[], ["id"], ["web_url"], ["parent_ids"]]),
+    "merge base": (r"/repository/merge_base", [[], ["id"]]),
+}
 
 
 def renamed(t):
@@ -221,6 +257,26 @@ def gl_run(name, mut, bot=()):
     try:
         if name == "rename":
             renamed(t)
+        elif name == "merged_by":
+            # an older GitLab: no merge_user, the deprecated merged_by names the account
+            t.load("fast_forward")
+            del t.mr["merge_user"]
+        elif name == "abbreviated":
+            # the review names an earlier head by 8 digits; the versions hold it and the head
+            head, earlier = t.fast_forward_of_an_earlier_review()
+            note = t.fake.body("/merge_requests/3/notes")[0]
+            note["body"] = note["body"].replace(earlier, earlier[:8])
+            versions = [{"id": 1, "head_commit_sha": earlier}, {"id": 2, "head_commit_sha": head}]
+            answer = lambda body: (lambda req: tvd.Response(200, json.dumps(body).encode()))
+            t.fake.overrides["/merge_requests/3/versions"] = answer(versions)
+            t.fake.overrides["/merge_requests/3/commits"] = answer([])
+        elif name == "repair":
+            r = tvd.GitLabRepair("test_a_later_green_merge_commit_repairs_the_pipeline")
+            r.case = t
+            r.mr = t.load("merge_commit")
+            r.merged = r.mr["merge_commit_sha"]
+            r.pipeline = t.fake.body(f"/pipelines?sha={r.merged}")[0]
+            r.serve()
         elif name == "merge_commit_any_ci":
             # the merge commit request, with a green target-branch pipeline for every commit: a
             # merged commit read from the wrong field then reaches a verdict
@@ -231,7 +287,9 @@ def gl_run(name, mut, bot=()):
             t.load(name)
         opener = Mutator(t.fake, *mut) if mut else t.fake
         out = io.StringIO()
-        extra = [] if name == "fast_forward" else ["--allow-bot-merge"]
+        extra = [] if name in ("fast_forward", "merged_by", "abbreviated") else ["--allow-bot-merge"]
+        if name == "repair":
+            extra += ["--ci-repaired-by", tvd.LATER]
         extra += list(bot)
 
         def run():
@@ -265,6 +323,8 @@ GATE_READS = {
     "versions": (r"/versions([?]|$)", [[], ["*", "head_commit_sha"]]),
     "mr commits": (r"/merge_requests/42/commits([?]|$)", [[], ["*", "id"]]),
 }
+GATE_WIP_READS = {**GATE_READS, "merge request": (GATE_READS["merge request"][0],
+                                                 GATE_READS["merge request"][1] + [["work_in_progress"]])}
 GATE_SCENARIOS = {"ready": lambda t: None, "older head": None, "no draft field": None}
 
 
@@ -280,7 +340,8 @@ def gate_run(cls, scenario, mut):
             t.set_diff(tfg.OLD, tfg.HEAD_DIFF)
             t.publish_comments()
         elif scenario == "no draft field":
-            # a Gitea that sends no draft field: the title decides whether the head is a draft
+            # a Gitea that sends no draft field: the title decides whether the head is a draft; on
+            # GitLab, an older server: work_in_progress decides
             del t.pr["draft"]
             t.publish_pr()
         opener = Mutator(t.fake, *mut) if mut else t.fake
@@ -319,6 +380,16 @@ NO_BASE = ("nullable, the key always sent: without a recorded base a fast-forwar
 TOKEN_BOT = ("may be absent: GitLab gives the bot flag only to a token that may read it; without it the account type is "
              "unknown, which only --allow-bot-merge (this run) accepts")
 TIMEOUT = "GitLab sends compare_timeout only on some versions: absent reads as no timeout, and null or another type is refused"
+OPTIONAL_FLAG = ("sent only by some versions: absent reads as not set, and the diff text is still read; the diff "
+                 "here is not empty, so the empty-diff rule is not in play")
+LATER_PULL_GITHUB = ("GitHub's pull request of a commit is merged by its merged_at, whose mutations do not pass; "
+                     "this field is not read")
+LATER_PULL_GITEA = ("Gitea's pull request of a commit is merged by its merged flag, whose mutations do not pass; "
+                    "this field is not read")
+GITEA_DESCENT = "Gitea's descent is decided by total_commits, whose mutations do not pass; the commits list is not read"
+RED_MERGE_CI = ("the merge commit's CI is red in this run: a state of another shape reads as failed, never passed, "
+                "and the repair requires the check to succeed on the later commit")
+ANCESTRY = "ancestry is decided by merge_base, never by the later commit's parents"
 MERGED_BY = "GitLab's merged_by, which it sends beside merge_user, names the same account (one of the two must be sent)"
 ALLOWED = {
     ("vd-github", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
@@ -400,6 +471,141 @@ ALLOWED = {
     ("gates-gitlab", "merge request", "web_url"): ("anwftzld", DISPLAY),
     ("gates-gitlab", "merge request", "head_pipeline.web_url"): ("anwftzldu", DISPLAY),
     ("gates-gitlab", "comments", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-abbreviated", "compare", "compare_timeout"): (A, TIMEOUT),
+    ("vd-gitlab-abbreviated", "compare", "diffs.*.collapsed"): (A, OPTIONAL_FLAG),
+    ("vd-gitlab-abbreviated", "compare", "diffs.*.too_large"): (A, OPTIONAL_FLAG),
+    ("vd-gitlab-repair", "later commit", "parent_ids"): (AN, ANCESTRY),
+    ("vd-gitlab-repair", "later merge requests", "*.squash_commit_sha"): (N, NULLABLE_SHA),
+    ("gates-gitea-older", "comments", "*.id"): ("anwftsld", DISPLAY),
+    ("gates-gitea-older", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("gates-gitea-older", "pull", "draft"): (A, "a Gitea without the field is read from the title (a WIP: or Draft: prefix), as the skill documents"),
+    ("gates-gitea-older", "pull", "html_url"): ("anwftzldu", DISPLAY),
+    ("gates-gitea-older", "pull", "title"): ("anwftzldu", TITLE_DISPLAY),
+    ("gates-gitea-older", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
+    ("gates-gitea-older", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
+    ("gates-github-older", "check runs", "check_runs.*"): (A, EMPTY_LIST),
+    ("gates-github-older", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
+    ("gates-github-older", "check runs", "check_runs.*.name"): ("anwftzldu", DISPLAY),
+    ("gates-github-older", "comments", "*.id"): ("anwftsld", DISPLAY),
+    ("gates-github-older", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("gates-github-older", "pull", "html_url"): ("anwftzldu", DISPLAY),
+    ("gates-github-older", "pull", "title"): ("anwftzldu", TITLE_DISPLAY),
+    ("gates-github-older", "statuses", "statuses.*"): (A, EMPTY_LIST),
+    ("gates-github-older", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
+    ("gates-github-older", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
+    ("gates-gitlab-older", "comments", "*.id"): ("anwftsld", DISPLAY),
+    ("gates-gitlab-older", "merge request", "draft"): (AN, "GitLab sends the deprecated work_in_progress beside it, a boolean with the same value, and an older server sends draft null"),
+    ("gates-gitlab-older", "merge request", "head_pipeline.web_url"): ("anwftzldu", DISPLAY),
+    ("gates-gitlab-older", "merge request", "title"): ("anwftzldu", TITLE_DISPLAY),
+    ("gates-gitlab-older", "merge request", "web_url"): ("anwftzld", DISPLAY),
+    ("gates-gitlab-wip", "comments", "*.id"): ("anwftsld", DISPLAY),
+    ("gates-gitlab-wip", "merge request", "head_pipeline.web_url"): ("anwftzldu", DISPLAY),
+    ("gates-gitlab-wip", "merge request", "title"): ("anwftzldu", TITLE_DISPLAY),
+    ("gates-gitlab-wip", "merge request", "web_url"): ("anwftzld", DISPLAY),
+    ("vd-gitea-older-head", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-older-head", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("vd-gitea-older-head", "merge commit", "commit.message"): (AN, NO_MESSAGE),
+    ("vd-gitea-older-head", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-older-head", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-older-head", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-rebase", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-rebase", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("vd-gitea-rebase", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-rebase", "statuses", "statuses.*.context"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-rebase", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-repair", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-repair", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("vd-gitea-repair", "merge commit", "commit.message"): (AN, NO_MESSAGE),
+    ("vd-gitea-repair", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitea-repair", "merge commit", "parents"): (AN, NO_PARENT),
+    ("vd-gitea-repair", "merge commit", "parents.*"): (A, NO_PARENT),
+    ("vd-gitea-repair", "statuses", "statuses.*.target_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-older-head", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-older-head", "check runs", "check_runs.*.name"): ("anwftzldu", DISPLAY),
+    ("vd-github-older-head", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-older-head", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("vd-github-older-head", "formal reviews", "*"): (A, NOT_COUNTED),
+    ("vd-github-older-head", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-older-head", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
+    ("vd-github-older-head", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-older-head", "formal reviews", "*.submitted_at"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-older-head", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
+    ("vd-github-older-head", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-rebase", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-rebase", "check runs", "check_runs.*.name"): ("anwftzldu", DISPLAY),
+    ("vd-github-rebase", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-rebase", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("vd-github-rebase", "formal reviews", "*"): (A, NOT_COUNTED),
+    ("vd-github-rebase", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-rebase", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
+    ("vd-github-rebase", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-rebase", "formal reviews", "*.submitted_at"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-rebase", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
+    ("vd-github-rebase", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-repair", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-repair", "comments", "*.html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-repair", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
+    ("vd-github-repair", "formal reviews", "*"): (A, NOT_COUNTED),
+    ("vd-github-repair", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-repair", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
+    ("vd-github-repair", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-repair", "formal reviews", "*.submitted_at"): ("anwftzldu", NOT_COUNTED),
+    ("vd-github-repair", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
+    ("vd-github-repair", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
+    ("vd-github-repair", "merge commit", "parents"): (AN, NO_PARENT),
+    ("vd-github-repair", "merge commit", "parents.*"): (A, NO_PARENT),
+    ("vd-gitlab-abbreviated", "commit", "message"): (AN, NO_MESSAGE),
+    ("vd-gitlab-abbreviated", "commit", "parent_ids"): (AN, NO_PARENT),
+    ("vd-gitlab-abbreviated", "commit", "parent_ids.*"): (A, NO_PARENT),
+    ("vd-gitlab-abbreviated", "merge request", "merge_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-abbreviated", "merge request", "merge_user"): (AN, MERGED_BY),
+    ("vd-gitlab-abbreviated", "merge request", "squash_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-abbreviated", "notes", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-abbreviated", "pipelines", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-abbreviated", "pipelines", "*.web_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitlab-merged-by", "commit", "message"): (AN, NO_MESSAGE),
+    ("vd-gitlab-merged-by", "commit", "parent_ids"): (AN, NO_PARENT),
+    ("vd-gitlab-merged-by", "commit", "parent_ids.*"): (A, NO_PARENT),
+    ("vd-gitlab-merged-by", "merge request", "diff_refs"): (N, NO_BASE),
+    ("vd-gitlab-merged-by", "merge request", "diff_refs.base_sha"): (N, NO_BASE),
+    ("vd-gitlab-merged-by", "merge request", "merge_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-merged-by", "merge request", "squash_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-merged-by", "notes", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-merged-by", "pipelines", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-merged-by", "pipelines", "*.web_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitlab-repair", "commit", "message"): (AN, NO_MESSAGE),
+    ("vd-gitlab-repair", "commit", "parent_ids"): (AN, NO_PARENT),
+    ("vd-gitlab-repair", "commit", "parent_ids.*"): (A, NO_PARENT),
+    ("vd-gitlab-repair", "compare", "compare_timeout"): (A, TIMEOUT),
+    ("vd-gitlab-repair", "merge request", "diff_refs"): (N, NO_BASE),
+    ("vd-gitlab-repair", "merge request", "diff_refs.base_sha"): (N, NO_BASE),
+    ("vd-gitlab-repair", "merge request", "merge_user"): (AN, MERGED_BY),
+    ("vd-gitlab-repair", "merge request", "squash_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-repair", "notes", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-repair", "pipelines", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-repair", "user", "(whole answer)"): (A, TOKEN_BOT),
+    ("vd-gitlab-repair", "user", "bot"): (A, TOKEN_BOT),
+    ("vd-gitlab-squash", "commit", "message"): (AN, NO_MESSAGE),
+    ("vd-gitlab-squash", "commit", "parent_ids"): (AN, NO_PARENT),
+    ("vd-gitlab-squash", "commit", "parent_ids.*"): (A, NO_PARENT),
+    ("vd-gitlab-squash", "compare", "compare_timeout"): (A, TIMEOUT),
+    ("vd-gitlab-squash", "merge request", "diff_refs"): (N, NO_BASE),
+    ("vd-gitlab-squash", "merge request", "diff_refs.base_sha"): (N, NO_BASE),
+    ("vd-gitlab-squash", "merge request", "merge_user"): (AN, MERGED_BY),
+    ("vd-gitlab-squash", "merge request", "squash_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-squash", "notes", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-squash", "pipelines", "*.id"): ("anwftsld", DISPLAY),
+    ("vd-gitlab-squash", "pipelines", "*.web_url"): ("anwftzldu", DISPLAY),
+    ("vd-gitlab-squash", "user", "(whole answer)"): (A, TOKEN_BOT),
+    ("vd-gitlab-squash", "user", "bot"): (A, TOKEN_BOT),
+    ("vd-gitlab-abbreviated", "mr commits", "(whole answer)"): (A, "an empty commits list the forge sent is a valid answer: no commit shares the abbreviation"),
+    ("vd-github-repair", "later pull", "*.state"): ("anwftzldu", LATER_PULL_GITHUB),
+    ("vd-github-repair", "later pull", "*.merged"): ("anwzsld", LATER_PULL_GITHUB),
+    ("vd-gitea-repair", "later pull", "state"): ("anwftzldu", LATER_PULL_GITEA),
+    ("vd-gitea-repair", "later pull", "merged_at"): ("anwftzldu", LATER_PULL_GITEA),
+    ("vd-gitea-repair", "ancestry", "commits"): ("anwftzsd", GITEA_DESCENT),
+    ("vd-github-repair", "check runs", "check_runs.*.conclusion"): ("anwftzu", RED_MERGE_CI),
+    ("vd-gitea-repair", "statuses", "statuses.*.status"): ("anwftzldu", RED_MERGE_CI),
 }
 
 
@@ -478,6 +684,40 @@ class MalformedAnswers(unittest.TestCase):
 
     def test_gates_gitlab(self):
         sweep(self, "gates-gitlab", lambda m: gate_run(tfg.GitLabGates, "ready", m), GATE_READS)
+
+    # The fallbacks: each run reaches a value read only when another is absent.
+    def test_gates_gitlab_work_in_progress(self):
+        sweep(self, "gates-gitlab-wip", lambda m: gate_run(tfg.GitLabGates, "no draft field", m), GATE_WIP_READS)
+
+    def test_gates_older_head(self):
+        for name, cls in (("github", tfg.GitHubGates), ("gitea", tfg.GiteaGates), ("gitlab", tfg.GitLabGates)):
+            with self.subTest(forge=name):
+                sweep(self, f"gates-{name}-older", lambda m, cls=cls: gate_run(cls, "older head", m), GATE_READS)
+
+    def test_verify_delivery_gitlab_merged_by(self):
+        sweep(self, "vd-gitlab-merged-by", lambda m: gl_run("merged_by", m), GL_MERGED_BY_READS)
+        sweep(self, "vd-gitlab-merged-by-bot", lambda m: gl_run("merged_by", m, BOT), GL_MERGED_BY_READS)
+
+    def test_verify_delivery_gitlab_squash(self):
+        sweep(self, "vd-gitlab-squash", lambda m: gl_run("squash", m), GL_READS)
+
+    def test_verify_delivery_older_head_and_rebase(self):
+        for name, cls in (("github", tvd.GitHub), ("gitea", tvd.Gitea)):
+            for scenario in ("older head", "rebase"):
+                with self.subTest(forge=name, scenario=scenario):
+                    sweep(self, f"vd-{name}-{scenario.replace(' ', '-')}",
+                          lambda m, cls=cls, scenario=scenario: vd_run(cls, scenario, m), VD_READS)
+
+    def test_verify_delivery_gitlab_abbreviated(self):
+        sweep(self, "vd-gitlab-abbreviated", lambda m: gl_run("abbreviated", m), GL_ABBREV_READS)
+
+    def test_verify_delivery_ci_repaired_by(self):
+        for name, cls in (("github", tvd.GitHub), ("gitea", tvd.Gitea)):
+            with self.subTest(forge=name):
+                sweep(self, f"vd-{name}-repair",
+                      lambda m, cls=cls: vd_run(cls, "repair", m, ("--ci-repaired-by", tvd.LATER)),
+                      {**VD_READS, **REPAIR_READS})
+        sweep(self, "vd-gitlab-repair", lambda m: gl_run("repair", m), {**GL_READS, **GL_REPAIR_READS})
 
 
 if __name__ == "__main__":
