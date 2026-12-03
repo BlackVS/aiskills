@@ -9,6 +9,19 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Fixed
+
+- verify-delivery and forge-gates: a forge answer that is not of the shape
+  the forge documents (a field absent, null or of another type) gives the
+  error kind `malformed` with exit 4 (`pending`) instead of a traceback, and
+  never a pass. In verify-delivery, a comment that cannot be read makes the
+  reviews `pending` (a newer RETURN could be hidden), a GitLab note's system
+  flag counts only as the boolean, a merge time that cannot be read fails the
+  merge check, Gitea's `"statuses": null` reads as no CI yet, and a run URL
+  that is not text is never evidence. In `gates`, a draft flag that is not a
+  boolean leaves the draft check `pending`, and the `person_merge_only`
+  summary ends "ask the person".
+
 ## [1.50.0] - 2026-12-03
 
 The readiness check and the review rule read the owner's lines.

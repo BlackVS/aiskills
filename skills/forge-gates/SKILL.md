@@ -68,7 +68,9 @@ author association, on GitLab the system flag) must have the type the forge
 documents before any filter or trust rule sees the comment: a comment that
 fails refuses the request and is never dropped. An outage gives the
 error document with exit 4 and a usage error exit 2, as for every command,
-and nothing is written then either. The checks:
+and nothing is written then either. An answer that is not of the shape the
+forge documents gives the error document with the kind `malformed` and exit
+4, for every command, never a traceback and never ready. The checks:
 
 - `state`: the pull request is open (on GitLab `opened`; a `locked` one is
   being merged and refused).
@@ -193,7 +195,8 @@ Whether the current head is ready for a person to merge. `status` is `ready`
 - `draft`: it is not a draft. GitHub and GitLab say so directly; Gitea too
   when its API has the field, otherwise a title starting with `WIP:` or
   `[WIP]` (any case) counts as a draft. An installation with its own prefixes
-  replaces them with `--draft-prefix` (repeatable).
+  replaces them with `--draft-prefix` (repeatable). A draft flag that is not
+  a boolean leaves the check `pending`, with that reason.
 - `reviews`: the required reviews are `ready`. The latest trusted review that
   names the current head counts, even when a newer one names an older head; a
   newer review of the head always supersedes an earlier one. A review names

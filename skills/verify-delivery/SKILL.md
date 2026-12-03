@@ -352,14 +352,28 @@ One JSON document on stdout:
     URL when there are too many). The merge commit's own red runs are never
     `post_merge_ci` evidence.
 - `error`: present when the run could not complete, with its `kind`
-  (`usage`, `unavailable`, `not_found`).
+  (`usage`, `unavailable`, `not_found`, `malformed`, `evidence`).
+  `malformed` means a forge answer was not of the shape the forge documents
+  (a field absent, null or of another type where a decision needs it): the
+  verdict is `pending` with exit 4, never `confirmed`. Check again later, and
+  if it repeats, report it: the forge or a proxy in front of it answers
+  something else.
+
+Within a check, an answer that cannot be read never passes. A comment of the
+pull request without its text, a readable creation time or its author (on
+GitHub, its author association where reviews are trusted by it; on GitLab, a
+system flag that is the boolean `false` or `true`) could hide a newer
+review, so the `reviewed_head` check is `pending` with that reason. A merge
+time that is not a time fails the `merge` check. Gitea's `"statuses": null`
+reads as no statuses yet. A CI run whose URL is not text is never evidence;
+the merge commit's URL stands in for it.
 
 | Exit code | Verdict | What to do |
 | --- | --- | --- |
 | 0 | `confirmed` | Record the `evidence` entries. |
 | 0 | `confirmed_after_repair` | Delivered, but CI on the merge commit failed and the later merge commit you named is green. Record the `evidence` entries; the repair is in `post_merge_ci_repaired`. A consumer that compares the verdict with `confirmed` sees a value it does not know and records nothing until it learns this one; one that reads only the exit code records the delivery. |
 | 3 | `not_confirmed` | Do not record delivery. Report the failed checks. |
-| 4 | `pending` | Do not record delivery. CI is running, the PR is not merged yet, or the forge (or a diff for the patch identity) was unavailable: check again later. |
+| 4 | `pending` | Do not record delivery. CI is running, the PR is not merged yet, the forge (or a diff for the patch identity) was unavailable, or an answer of the forge was malformed: check again later. |
 | 2 | (usage) | Fix the invocation: the reference, `--api-base`, the token (the credential helper's entry or the token file), a pattern. Also when the forge redirects or its next-page link points to another host (use the API base and repository name the forge uses now). Nothing was verified. |
 
 ## Rules

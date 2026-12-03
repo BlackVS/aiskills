@@ -1245,6 +1245,8 @@ class OwnerLinesContract(Gates):
     def assert_control_only(self, code, doc):
         self.assertEqual((code, doc["status"]), (5, "person_merge_only"), json.dumps(doc, indent=1))
         self.assertEqual([(r["review"], r["line"]) for r in doc["owner_risk"]], [("local", CONTROL)])
+        # the answer names whom to turn to: the person decides, nothing else merges it
+        self.assertTrue(fg.summary("gates", doc).endswith("no merge follows from this answer by itself: ask the person"))
 
     def guide_file(self, text, status=200):
         path = ".agents/skills/custom-codereview-guide/SKILL.md"
@@ -1856,6 +1858,21 @@ class GitLabGates(GatesContract, unittest.TestCase):
         self.publish_pr()
         code, doc = self.gates()
         self.assertEqual((code, self.check(doc, "draft")["draft"]), (3, True))
+
+    def test_a_malformed_answer_is_pending_with_its_kind(self):
+        self.pr["head_pipeline"] = "x"
+        self.publish_pr()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["error"]["kind"]), (4, "malformed"), json.dumps(doc, indent=1))
+        self.assertIn("not of the shape it documents", doc["error"]["message"])
+
+    def test_a_draft_flag_that_is_not_a_boolean_is_pending(self):
+        self.pr.update(draft="false", work_in_progress=None)
+        self.publish_pr()
+        code, doc = self.gates()
+        draft = self.check(doc, "draft")
+        self.assertEqual((code, draft["status"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("not a boolean", json.dumps(draft))
 
     def test_abbreviated_head_counts_when_unique(self):
         self.external_at_head()["body"] = review("example-bot", HEAD[:9])

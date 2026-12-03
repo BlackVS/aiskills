@@ -386,6 +386,50 @@ class Verify:
         code, doc = self.run_vd()
         self.assertEqual((code, doc["verdict"]), (4, "pending"))
 
+    # ---- answers not of the shape the forge documents: pending or failed, never a traceback
+    def test_a_malformed_answer_is_pending_with_its_kind(self):
+        self.fake.data["pull"]["head"] = "x"
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"], doc["error"]["kind"]), (4, "pending", "malformed"), json.dumps(doc))
+        self.assertIn("not of the shape it documents", doc["error"]["message"])
+
+    def test_a_comment_without_its_text_makes_the_reviews_pending(self):
+        # a newer comment that cannot be read may be a RETURN that supersedes the READY review
+        c = copy.deepcopy(self.comments()[-1])
+        c.update(id=99, body=None)
+        self.comments().append(c)
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc))
+        reviewed = self.check(doc, "reviewed_head")
+        self.assertEqual(reviewed["status"], "pending")
+        self.assertIn("without its text", reviewed["detail"])
+
+    def test_an_unreadable_merge_time_fails_the_merge(self):
+        self.fake.data["pull"]["merged_at"] = 123
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"), json.dumps(doc))
+        merge = self.check(doc, "merge")
+        self.assertEqual(merge["status"], "failed")
+        self.assertIn("the forge does not say when it was merged", json.dumps(merge))
+
+    def test_null_statuses_read_as_no_ci_yet(self):
+        if self.forge != "gitea":
+            self.skipTest("Gitea's answer")
+        self.fake.data["status"] = {"state": "", "statuses": None}
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc))
+        self.assertNotIn("error", doc)
+        self.assertEqual(self.check(doc, "post_merge_ci")["status"], "pending")
+
+    def test_a_run_url_that_is_not_text_is_not_evidence(self):
+        if self.forge == "github":
+            self.fake.data["check_runs"]["check_runs"][0]["html_url"] = 123
+        else:
+            self.fake.data["status"]["statuses"][0]["target_url"] = 123
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"), json.dumps(doc))
+        self.assertTrue(all(isinstance(e["ref"], str) for e in doc["evidence"]), doc["evidence"])
+
     def test_ci_failed(self):
         name = self.ci_fail()
         code, doc = self.run_vd()
@@ -1831,6 +1875,16 @@ class GitLab(unittest.TestCase):
         code, doc = self.run_vd()
         self.assertEqual(code, 3)
         self.assertEqual({r["review"]: r["status"] for r in self.check(doc, "reviewed_head")["reviews"]}["external"], "missing")
+
+    def test_a_system_flag_that_is_not_a_boolean_makes_the_reviews_pending(self):
+        # a note is dropped as a system note only when the flag is true; "false" as text is neither
+        self.load("fast_forward")
+        self.fake.body("/merge_requests/3/notes")[0]["system"] = "false"
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc))
+        reviewed = self.check(doc, "reviewed_head")
+        self.assertEqual(reviewed["status"], "pending")
+        self.assertIn("system flag", reviewed["detail"])
 
     def test_a_fast_forward_compares_from_the_requests_base(self):
         # a review of an earlier head, then a fast-forward of a request with two commits: the

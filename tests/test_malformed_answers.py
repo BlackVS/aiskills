@@ -1,0 +1,293 @@
+"""Every forge read of verify-delivery and of the gates, with each field of the answer absent, null or of
+a wrong type: the run ends with its JSON document and a documented exit code, never a traceback. One
+scenario per forge; the stand-in forges are the ones the other test modules use. No network."""
+import copy
+import io
+import json
+import re
+import traceback
+import unittest
+import urllib.parse
+
+from tests import test_forge_gates as tfg
+from tests import test_verify_delivery as tvd
+
+vd, fg = tvd.vd, tfg.fg
+MISSING = object()
+
+
+def wrong(v):
+    if isinstance(v, bool):
+        return "false" if v is False else "true"
+    if isinstance(v, str):
+        return 123
+    if isinstance(v, int):
+        return "1"
+    if isinstance(v, (dict, list)):
+        return "x"
+    return "x"
+
+
+def apply(node, path, kind):
+    """Mutate NODE at PATH ('*' = every element) in place; returns whether anything changed."""
+    if not path:
+        return False
+    key, rest = path[0], path[1:]
+    targets = []
+    if key == "*":
+        if isinstance(node, list):
+            targets = list(range(len(node)))
+    elif isinstance(node, dict) and key in node:
+        targets = [key]
+    hit = False
+    for k in targets:
+        if rest:
+            hit |= apply(node[k], rest, kind)
+            continue
+        v = node[k]
+        if kind == "absent":
+            if isinstance(node, dict):
+                del node[k]
+            else:
+                node[k] = MISSING
+        elif kind == "null":
+            node[k] = None
+        elif kind == "wrong":
+            node[k] = wrong(v)
+        elif kind == "surrogate":
+            if not isinstance(v, str):
+                continue
+            node[k] = v + "\ud800"
+        hit = True
+    if key == "*" and isinstance(node, list) and kind == "absent" and not rest:
+        node[:] = [x for x in node if x is not MISSING]
+    return hit
+
+
+def whole(body, kind):
+    if kind == "absent":
+        return {} if isinstance(body, dict) else []
+    if kind == "null":
+        return None
+    if kind == "wrong":
+        return [] if isinstance(body, dict) else {}
+    return MISSING
+
+
+class Mutator:
+    def __init__(self, inner, route, path, kind):
+        self.inner, self.route, self.path, self.kind, self.hits = inner, re.compile(route), path, kind, 0
+
+    def __call__(self, req, timeout=None):
+        resp = self.inner(req, timeout)
+        url = urllib.parse.urlsplit(req.full_url)
+        where = url.path + ("?" + url.query if url.query else "")
+        if req.get_method() != "GET" or not self.route.search(where):
+            return resp
+        raw = resp.read()
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return tvd.Response(resp.status, raw, dict(resp.headers.items()))
+        if self.path == []:
+            new = whole(body, self.kind)
+            if new is MISSING:
+                return tvd.Response(resp.status, raw, dict(resp.headers.items()))
+            body = new
+            self.hits += 1
+        else:
+            body = copy.deepcopy(body)
+            if apply(body, self.path, self.kind):
+                self.hits += 1
+        return tvd.Response(resp.status, json.dumps(body).encode(), dict(resp.headers.items()))
+
+
+def outcome(run):
+    try:
+        code, doc = run()
+    except Exception as e:
+        tb = traceback.extract_tb(e.__traceback__)
+        return f"TRACEBACK {type(e).__name__} in {tb[-1].name}"
+    if "verdict" in doc:
+        bad = [c["name"] + ":" + c["status"] for c in doc.get("checks", []) if c["status"] not in ("passed",)]
+        err = doc.get("error", {}).get("kind")
+        return f"exit {code} {doc['verdict']}" + (f" error={err}" if err else "") + (f" [{', '.join(bad)}]" if bad else "")
+    if "status" in doc:
+        bad = [c["name"] + ":" + c["status"] for c in doc.get("checks", []) if c["status"] != "passed"]
+        return f"exit {code} {doc['status']}" + (f" [{', '.join(bad)}]" if bad else "")
+    return f"exit {code} error={doc.get('error', {}).get('kind')}"
+
+
+H, M, P, OLD = tvd.HEAD, tvd.MERGE, tvd.PARENT, tvd.OLD
+VD_READS = {
+    "pull": (r"/pulls/42$", [[], ["state"], ["merged"], ["merged_at"], ["merge_commit_sha"], ["html_url"],
+                             ["head"], ["head", "sha"], ["merged_by"], ["merged_by", "login"], ["merged_by", "type"],
+                             ["merged_by", "id"]]),
+    "comments": (r"/issues/42/comments", [[], ["*"], ["*", "body"], ["*", "created_at"], ["*", "updated_at"],
+                                          ["*", "html_url"], ["*", "user"], ["*", "user", "login"],
+                                          ["*", "author_association"]]),
+    "formal reviews": (r"/pulls/42/reviews", [[], ["*"], ["*", "body"], ["*", "submitted_at"], ["*", "html_url"],
+                                              ["*", "user"], ["*", "author_association"]]),
+    "head commit": (rf"/git/commits/{H}$", [[], ["html_url"], ["tree"], ["tree", "sha"], ["commit"], ["commit", "tree"],
+                                            ["commit", "tree", "sha"]]),
+    "merge commit": (rf"/git/commits/{M}$", [[], ["html_url"], ["tree"], ["tree", "sha"], ["commit"],
+                                             ["commit", "tree"], ["commit", "tree", "sha"], ["parents"], ["parents", "*"],
+                                             ["parents", "*", "sha"], ["message"], ["commit", "message"]]),
+    "check runs": (rf"/commits/{M}/check-runs", [[], ["check_runs"], ["check_runs", "*"], ["check_runs", "*", "status"],
+                                                 ["check_runs", "*", "conclusion"], ["check_runs", "*", "name"],
+                                                 ["check_runs", "*", "html_url"]]),
+    "statuses": (rf"/commits/{M}/status", [[], ["statuses"], ["statuses", "*"], ["statuses", "*", "status"],
+                                           ["statuses", "*", "context"], ["statuses", "*", "target_url"]]),
+    "pull commits": (r"/pulls/42/commits", [[], ["*"], ["*", "sha"], ["*", "parents"], ["*", "parents", "*", "sha"],
+                                            ["*", "commit"], ["*", "commit", "message"], ["*", "message"]]),
+    "rebased commit": (rf"/git/commits/{P}$", [[], ["parents"], ["parents", "*", "sha"], ["message"],
+                                               ["commit", "message"]]),
+}
+SCENARIOS = {
+    "confirmed": lambda t: None,
+    "older head": lambda t: t.reviewed_only_at_older_head(),
+    "rebase": lambda t: t.rebase_merge(),
+}
+KINDS = ("absent", "null", "wrong")
+
+
+def vd_run(cls, scenario, mut):
+    t = cls("test_confirmed_delivery")
+    t.setUp()
+    try:
+        SCENARIOS[scenario](t)
+        opener = Mutator(t.fake, *mut) if mut else t.fake
+        cfg = tvd.FORGES[t.forge]
+        out = io.StringIO()
+
+        def run():
+            code = vd.main(["--pr", cfg["pr"], *cfg["args"], *cfg.get("authors", [])], env={cfg["env"]: str(t.token_file)},
+                           stdout=out, stderr=io.StringIO(), opener=opener, sleep=lambda s: None)
+            return code, json.loads(out.getvalue())
+        return outcome(run), (opener.hits if mut else None)
+    finally:
+        t.tearDown()
+
+
+GL_READS = {
+    "merge request": (r"/merge_requests/\d+$", [[], ["state"], ["sha"], ["merge_commit_sha"], ["squash_commit_sha"],
+                                                 ["diff_refs"], ["diff_refs", "base_sha"], ["merge_user"],
+                                                 ["merge_user", "id"], ["merge_user", "username"], ["merged_at"],
+                                                 ["web_url"], ["target_branch"]]),
+    "user": (r"/users/\d+$", [[], ["bot"]]),
+    "notes": (r"/notes\?", [[], ["*"], ["*", "body"], ["*", "created_at"], ["*", "updated_at"], ["*", "id"],
+                            ["*", "author"], ["*", "author", "username"], ["*", "system"]]),
+    "commit": (r"/repository/commits/[0-9a-f]+$", [[], ["id"], ["web_url"], ["parent_ids"], ["parent_ids", "*"],
+                                                   ["message"]]),
+    "compare": (r"/repository/compare\?", [[], ["diffs"], ["diffs", "*"], ["diffs", "*", "diff"], ["diffs", "*", "new_path"],
+                                           ["diffs", "*", "old_path"], ["diffs", "*", "new_file"], ["compare_timeout"]]),
+    "pipelines": (r"/pipelines\?", [[], ["*"], ["*", "status"], ["*", "id"], ["*", "web_url"]]),
+    "versions": (r"/versions", [[], ["*", "head_commit_sha"]]),
+}
+
+
+def gl_run(name, mut):
+    t = tvd.GitLab("test_each_merge_strategy_is_confirmed")
+    t.setUp()
+    try:
+        t.load(name)
+        opener = Mutator(t.fake, *mut) if mut else t.fake
+        out = io.StringIO()
+        extra = [] if name == "fast_forward" else ["--allow-bot-merge"]
+
+        def run():
+            code = vd.main(["--pr", f"https://gitlab.example.org/acme/widgets/-/merge_requests/{t.mr['iid']}",
+                            "--required-reviews", "1", "--review-author", f"external={t.REVIEWER[name]}", *extra],
+                           env={"GITLAB_TOKEN_FILE": str(t.token_file)}, stdout=out, opener=opener, sleep=lambda s: None)
+            return code, json.loads(out.getvalue())
+        return outcome(run), (opener.hits if mut else None)
+    finally:
+        t.tearDown()
+
+
+GATE_READS = {
+    "pull": (r"/pulls/42$", [[], ["state"], ["merged"], ["draft"], ["head"], ["head", "sha"], ["base"], ["base", "ref"],
+                             ["title"], ["html_url"]]),
+    "merge request": (r"/merge_requests/42$", [[], ["state"], ["draft"], ["sha"], ["target_branch"], ["title"],
+                                               ["web_url"], ["head_pipeline"], ["head_pipeline", "sha"],
+                                               ["head_pipeline", "status"], ["head_pipeline", "web_url"]]),
+    "comments": (r"/issues/42/comments|/notes\?", [[], ["*"], ["*", "body"], ["*", "created_at"], ["*", "html_url"],
+                                                    ["*", "user"], ["*", "user", "login"], ["*", "author"],
+                                                    ["*", "author", "username"], ["*", "author_association"],
+                                                    ["*", "system"], ["*", "id"]]),
+    "formal reviews": (r"/pulls/42/reviews", [[], ["*"], ["*", "body"], ["*", "submitted_at"]]),
+    "base branch": (r"/branches/main$", [[], ["commit"], ["commit", "sha"], ["commit", "id"]]),
+    "check runs": (r"/check-runs", [[], ["check_runs"], ["check_runs", "*"], ["check_runs", "*", "status"],
+                                    ["check_runs", "*", "conclusion"], ["check_runs", "*", "name"],
+                                    ["check_runs", "*", "html_url"]]),
+    "statuses": (r"/commits/[0-9a-f]+/status([?]|$)", [[], ["statuses"], ["statuses", "*"], ["statuses", "*", "state"],
+                                                    ["statuses", "*", "status"], ["statuses", "*", "context"],
+                                                    ["statuses", "*", "target_url"]]),
+    "versions": (r"/versions([?]|$)", [[], ["*", "head_commit_sha"]]),
+    "mr commits": (r"/merge_requests/42/commits([?]|$)", [[], ["*", "id"]]),
+}
+GATE_SCENARIOS = {"ready": lambda t: None, "older head": None}
+
+
+def gate_run(cls, scenario, mut):
+    t = cls("test_ready_head")
+    t.setUp()
+    try:
+        if scenario == "older head":
+            # the external review READY only at OLD, and OLD's change is the head's: carried over
+            t.comments[2]["body"] = tfg.review("example-bot", tfg.OLD)
+            t.comments[0]["body"] = tfg.review("example-bot", tfg.OLD, "RETURN_TO_IMPLEMENTATION").replace(
+                tfg.OLD, "0" * 40)
+            t.set_diff(tfg.OLD, tfg.HEAD_DIFF)
+            t.publish_comments()
+        opener = Mutator(t.fake, *mut) if mut else t.fake
+        out = io.StringIO()
+        env = {t.ENV[t.forge]: str(t.token_file)}
+
+        def run():
+            code = fg.main(["gates", "--pr", t.PR[t.forge], *t.ARGS[t.forge]], env=env, stdout=out,
+                           stderr=io.StringIO(), opener=opener, sleep=t.clock.sleep, clock=t.clock, run=t.gh)
+            return code, json.loads(out.getvalue())
+        return outcome(run), (opener.hits if mut else None)
+    finally:
+        t.tearDown()
+
+
+def sweep(test, forge, run, reads):
+    """Run each mutation of READS through RUN; every outcome is a document, none a traceback."""
+    base, _ = run(None)
+    test.assertFalse(base.startswith("TRACEBACK"), base)
+    hit = 0
+    for read, (route, paths) in reads.items():
+        for path in paths:
+            for kind in KINDS:
+                with test.subTest(forge=forge, read=read, field=".".join(path) or "(whole answer)", kind=kind):
+                    res, hits = run((route, path, kind))
+                    hit += bool(hits)
+                    test.assertNotIn("TRACEBACK", res)
+                    test.assertRegex(res, r"^exit [0234] ")
+    test.assertGreater(hit, 20, "the sweep mutated almost nothing: the routes no longer match the stand-in forge")
+
+
+class MalformedAnswers(unittest.TestCase):
+    def test_verify_delivery_github(self):
+        sweep(self, "github", lambda m: vd_run(tvd.GitHub, "confirmed", m), VD_READS)
+
+    def test_verify_delivery_gitea(self):
+        sweep(self, "gitea", lambda m: vd_run(tvd.Gitea, "confirmed", m), VD_READS)
+
+    def test_verify_delivery_gitlab(self):
+        sweep(self, "gitlab", lambda m: gl_run("merge_commit", m), GL_READS)
+
+    def test_gates_github(self):
+        sweep(self, "github", lambda m: gate_run(tfg.GitHubGates, "ready", m), GATE_READS)
+
+    def test_gates_gitea(self):
+        sweep(self, "gitea", lambda m: gate_run(tfg.GiteaGates, "ready", m), GATE_READS)
+
+    def test_gates_gitlab(self):
+        sweep(self, "gitlab", lambda m: gate_run(tfg.GitLabGates, "ready", m), GATE_READS)
+
+
+if __name__ == "__main__":
+    unittest.main()

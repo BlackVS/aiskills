@@ -15,7 +15,7 @@ pushes. Standard library only.
 Prints one JSON document on stdout. Exit codes: 0 confirmed (or confirmed_after_repair,
 with --ci-repaired-by), 3 not confirmed, 4 pending or retryable (the API was unavailable), 2 usage error. See SKILL.md.
 """
-import argparse, datetime, hashlib, json, os, re, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, datetime, hashlib, json, os, re, socket, subprocess, sys, time, traceback, urllib.error, urllib.parse, urllib.request
 
 EXIT_CONFIRMED, EXIT_USAGE, EXIT_NOT_CONFIRMED, EXIT_PENDING = 0, 2, 3, 4
 # confirmed_after_repair: the merge commit's own CI failed, and the later merge commit that
@@ -68,6 +68,23 @@ class Unavailable(Exception):
 
 class NotFound(Exception):
     pass
+
+
+class Malformed(Unavailable):
+    """The forge's answer is not of the shape it documents: a field absent, null or of another type
+    where a decision reads it. Pending (exit 4), never passed: a later answer may be whole."""
+
+
+# The errors a read of a malformed answer raises: a missing key, a value of another type, a text
+# that does not encode. At the boundary of a read-only command they become Malformed.
+SHAPE_ERRORS = (AttributeError, TypeError, KeyError, IndexError, ValueError)
+
+
+def malformed(e):
+    """Malformed naming the exception and the function it was raised in."""
+    tb = traceback.extract_tb(e.__traceback__)
+    where = tb[-1].name if tb else "?"
+    return Malformed(f"a forge answer is not of the shape it documents ({type(e).__name__} in {where})")
 
 
 # ---------------------------------------------------------------- HTTP
@@ -189,7 +206,7 @@ class Forge:
         items = []
         for _ in range(MAX_PAGES):
             data, headers = self._fetch(url)
-            items.extend(listed(data, key, path) if strict else data.get(key, []) if key else data)
+            items.extend(listed(data, key, path) if strict else self.page(data, key, path))
             nxt = next_link(headers.get("link", ""))
             if not nxt:
                 return items
@@ -198,6 +215,17 @@ class Forge:
                                  "cannot be read in full; give the API base the forge itself uses")
             url = nxt
         raise Unavailable(f"more than {MAX_PAGES} pages of {path}")
+
+
+    def page(self, data, key, path):
+        """The page's list (under KEY when given), or Malformed when it is not a list of objects.
+        Gitea answers a commit with no status yet with "statuses": null, which is no statuses."""
+        if key and self.kind == "gitea" and key == "statuses" and isinstance(data, dict) and data.get(key) is None:
+            return []
+        try:
+            return listed(data, key, path)
+        except Refused as e:
+            raise Malformed(str(e))
 
 
 def listed(data, key, path):
@@ -298,7 +326,7 @@ class GitLabForge(Forge):
             return [{"body": n.get("body"), "created_at": n.get("created_at"), "updated_at": n.get("updated_at"),
                      "html_url": f"{url}#note_{n.get('id')}", "user": {"login": (n.get("author") or {}).get("username")},
                      "system": n.get("system")}
-                    for n in notes if not n.get("system")]
+                    for n in notes if n.get("system") is not True]
         if re.fullmatch(r"/pulls/\d+/reviews", path):
             return []  # approvals carry no text: nothing to read
         return super().pages(path, key, strict)
@@ -456,8 +484,9 @@ def parse_ref(ref, number, forge, api_base):
 # ---------------------------------------------------------------- the checks
 
 def when(stamp):
-    """An API timestamp as an aware datetime (GitHub writes Z, Gitea an offset); None if absent."""
-    if not stamp:
+    """An API timestamp as an aware datetime (GitHub writes Z, Gitea an offset); None if absent or
+    not a timestamp."""
+    if not stamp or not isinstance(stamp, str):
         return None
     try:
         return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
@@ -560,6 +589,34 @@ def check_reviews(items, head, merged_at, specs, verdict_re, kind="github", auth
     return ready, reviews, ignored
 
 
+def unreadable_comments(items, kind, association=True):
+    """What makes a comment of the pull request unreadable for the review selection, or None. A
+    missing or wrongly typed value there can lose a newer review, and an older one would count in its
+    place: no body or an empty one (skipped as no review; no forge's API stores an empty comment), a
+    creation time that is not a time (ordered as the oldest), no author (not allowed by an author
+    list), on GitHub no author association (not trusted) when ASSOCIATION, that is when a review is
+    judged by it, and on GitLab a system flag that is not
+    the boolean false (a note is dropped as a system note only when it is true). The reviews check
+    is then pending. A formal review is never counted, so its fields are not read here."""
+    def readable(v):  # the selector's own text check (a string that encodes as UTF-8), and not blank
+        return text(v) is not None and bool(v.strip())
+
+    for c in items:
+        if c.get("formal"):
+            continue
+        if not readable(c.get("body")):
+            return "a comment came without its text"
+        if not (readable(c.get("created_at")) and when(c["created_at"])):
+            return "a comment came without a readable creation time"
+        if not readable(c.get("author")):
+            return "a comment came without its author"
+        if kind == "github" and association and not readable(c.get("association")):
+            return "a comment came without its author association"
+        if kind == "gitlab" and c.get("system") is not False:
+            return "a note came with a system flag that is not a boolean"
+    return None
+
+
 def account_type(user, kind, bots):
     """"User" or "Bot", and the basis for saying so."""
     login = user.get("login") or ""
@@ -612,6 +669,8 @@ def ci_evidence(runs, fallback):
     commit's own page when they would not fit the evidence limits."""
     urls = []
     for r in runs:
+        if r["url"] and not text(r["url"]):
+            return [fallback]
         u = re.sub(r"/job/\d+$", "", r["url"] or "")
         if u and u not in urls:
             urls.append(u)
@@ -700,7 +759,7 @@ def merged_pulls(forge, kind, sha):
             pulls = forge.merge_requests_of(sha)
         else:
             pulls = [forge.get(f"/commits/{sha}/pull")]
-    except (NotFound, AttributeError, TypeError):  # none, or a listing that is not one: no pull request
+    except (NotFound, Malformed, AttributeError, TypeError):  # none, or a listing that is not one: no pull request
         return []
     found = []
     for p in pulls if isinstance(pulls, list) else []:
@@ -838,12 +897,19 @@ def verify(args, forge, kind, number):
     waiting = sum(r["status"] == "pending" for r in reviews)  # could still turn READY on a retry
     status = ("passed" if ready >= args.required_reviews else "pending" if ready + waiting >= args.required_reviews
               else "failed" if unsatisfiable else "pending" if not merged and pr.get("state") == "open" else "failed")
+    by_association = kind == "github" and not args.trust_any_author and any(
+        name not in args.review_authors for name, _ in args.reviews)
+    unreadable = unreadable_comments(items, kind, by_association) if status != "failed" else None
+    if unreadable:
+        status = "pending"
     reviewed_heads = sorted({head if r["at_final_head"] else r["sha"] for r in reviews if r["status"] == "ready"})
     checks.append({"name": "reviewed_head", "status": status, "head_sha": head, "head_url": head_url,
                    "reviewed_heads": reviewed_heads,
                    "author_check": "disabled" if args.trust_any_author else "enabled",
                    "short_head_sha": "accepted" if args.accept_short_head_sha else "checked",
                    "required": args.required_reviews, "ready": ready, "reviews": reviews, "ignored": ignored})
+    if unreadable:
+        checks[-1]["detail"] = f"{unreadable}, so a review may be missed: retry"
 
     # 2. merge
     user = pr.get("merged_by") or {}
@@ -862,6 +928,8 @@ def verify(args, forge, kind, number):
             problems.append("the forge reports no merge commit")
         if not user.get("login"):
             problems.append("the forge does not say who merged")
+        if not when(merged_at):
+            problems.append("the forge does not say when it was merged")
         if acct != "User" and not args.allow_bot_merge:
             problems.append(f"merged by a {acct} account; a person is required")
         if args.mergers and (user.get("login") or "").lower() not in args.mergers:
@@ -1326,7 +1394,7 @@ def evidence_for(pr_url, head_url, merge_url, runs, repaired=None):
         ev += repaired
     else:
         ev += [{"kind": "post_merge_ci", "ref": u} for u in ci_evidence(runs, merge_url)]
-    if len(ev) > MAX_EVIDENCE or any(not e["ref"] or len(e["ref"].encode()) > MAX_REF for e in ev):
+    if len(ev) > MAX_EVIDENCE or any(not text(e["ref"]) or len(e["ref"].encode()) > MAX_REF for e in ev):
         return None
     return ev
 
@@ -1522,7 +1590,8 @@ def failure(e):
     if isinstance(e, UsageError):
         return {"verdict": "not_confirmed", "error": {"kind": "usage", "message": str(e)}, "checks": []}, EXIT_USAGE
     if isinstance(e, Unavailable):
-        return {"verdict": "pending", "error": {"kind": "unavailable", "message": str(e)}, "checks": []}, EXIT_PENDING
+        kind = "malformed" if isinstance(e, Malformed) else "unavailable"
+        return {"verdict": "pending", "error": {"kind": kind, "message": str(e)}, "checks": []}, EXIT_PENDING
     return ({"verdict": "not_confirmed", "error": {"kind": "not_found", "message": "a record the pull request refers to was not found"},
              "checks": []}, EXIT_NOT_CONFIRMED)
 
@@ -1533,6 +1602,8 @@ def deliver(args, forge, kind, owner, repo, number):
         checks, pr_url, head_url, merge_url, runs, repaired_evidence = verify(args, forge, kind, number)
     except (UsageError, Unavailable, NotFound) as e:
         return failure(e)
+    except SHAPE_ERRORS as e:  # a malformed answer: pending, never passed and never a traceback
+        return failure(malformed(e))
     statuses = {c["status"] for c in checks}
     verdict = ("not_confirmed" if "failed" in statuses else "pending" if "pending" in statuses
                else "confirmed_after_repair" if "repaired" in statuses else "confirmed")
@@ -1542,7 +1613,8 @@ def deliver(args, forge, kind, owner, repo, number):
         evidence = evidence_for(pr_url, head_url, merge_url, runs, repaired_evidence if verdict != "confirmed" else None)
         if evidence is None:
             verdict = doc["verdict"] = "not_confirmed"
-            doc["error"] = {"kind": "evidence", "message": "the evidence would not fit its limits (16 entries, 512 bytes each)"}
+            doc["error"] = {"kind": "evidence", "message": "the evidence would not fit its limits (16 entries, 512 bytes "
+                                                           "each, every reference text that encodes as UTF-8)"}
         else:
             doc["evidence"] = evidence
     return doc, EXIT_CONFIRMED if verdict in DELIVERED else EXIT_PENDING if verdict == "pending" else EXIT_NOT_CONFIRMED
