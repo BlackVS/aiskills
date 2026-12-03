@@ -99,7 +99,9 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    merged it are recorded. By default that account must be a person (a
    GitHub `User`, not a `Bot`). Gitea has no bot flag: its system accounts
    count as bots, and you name any other bot accounts with `--bot-account`.
-   On GitLab the account is the merge request's `merge_user`, and its type
+   On GitLab the account is the merge request's `merge_user` (or the
+   deprecated `merged_by` GitLab sends beside it; a merged request with
+   neither is malformed), and its type
    comes from the `bot` flag of its user record (a project or group access
    token's account is a bot). That flag needs a token; without it the type is
    `unknown`, which is not a person. GitLab's merged commit is the merge
@@ -159,9 +161,10 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    identity. A file it collapsed, found too large or sent without text, a
    change past its diff limits (`compare_timeout`), diff text in which it
    replaced bytes that are not UTF-8, and a path with a control character (a
-   newline included) or replaced bytes have none either, nor, before GitLab
-   18.4 (which first reports `too_large`), a renamed file sent without text:
-   the check fails.
+   newline included) or replaced bytes have none either. An empty diff is a
+   pure rename or mode change only where GitLab sends both `too_large` and
+   `collapsed` as `false`: before 18.4 (which first reports `too_large`) a
+   renamed file sent without text has no identity, and the check fails.
 
    A rebase merge of several commits reports its last rebased commit as the
    merge commit, so that commit's change alone never matches. When it does
@@ -210,7 +213,11 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    `push` counts (a branch or scheduled pipeline on the same commit does not):
    only `success` passes. `manual` and anything still queued, running or
    canceling is pending, and `failed`, `canceled` and `skipped` fail: a skipped pipeline ran
-   no job (a `[skip ci]` in the merge commit's message is enough). A failure fails. A failing check you
+   no job (a `[skip ci]` in the merge commit's message is enough). A failure fails, and only a
+   failure word the forge documents is one: GitHub's `failure`, `cancelled`, `timed_out`,
+   `action_required`, `stale` and `startup_failure`, Gitea's `error`, `failure` and `warning`, and
+   GitLab's `failed`, `canceled` and `skipped`. Any other value, a word the forge does not document or
+   one that cannot be read, is pending, and `--ci-repaired-by` never repairs it. A failing check you
    list with `--known-flaky` is reported separately as `failed: known flaky`,
    and the delivery is still **not confirmed**.
 
@@ -220,6 +227,11 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    `--ci-repaired-by SHA` (the full SHA; it is never inferred). The check is
    then `repaired`, and the verdict `confirmed_after_repair`, only when each
    of these holds, each answered by the forge itself:
+   - every run on the merge commit finished with a word its forge documents,
+     a pass or a failure: one still running, or with a state the forge does
+     not document or that cannot be read, refuses the repair, naming the
+     run, and check 4 keeps the result it has without the flag (`failed`
+     beside a failure);
    - the commit descends from the merge commit: GitHub's compare status is
      `ahead`, Gitea's compare counts no commit of the merge commit missing
      from it (on a Gitea whose compare API takes commit SHAs), or GitLab's
@@ -352,14 +364,36 @@ One JSON document on stdout:
     URL when there are too many). The merge commit's own red runs are never
     `post_merge_ci` evidence.
 - `error`: present when the run could not complete, with its `kind`
-  (`usage`, `unavailable`, `not_found`).
+  (`usage`, `unavailable`, `not_found`, `malformed`, `evidence`).
+  `malformed` means a forge answer was not of the shape the forge documents
+  (a field absent, null or of another type where a decision needs it; null
+  counts only where GitLab, GitHub or Gitea document the field as nullable,
+  and absence only where some versions or tokens do not send it): the
+  verdict is `pending` with exit 4, never `confirmed`. Check again later, and
+  if it repeats, report it: the forge or a proxy in front of it answers
+  something else.
+
+Within a check, an answer that cannot be read never passes. A comment of the
+pull request without its text, a readable creation or edit time or its author
+(on GitHub, its author association where reviews are trusted by it; on
+GitLab, a system flag that is the boolean `false` or `true`) could hide a
+newer review or be a missing one, so the `reviewed_head` check is `pending`
+with that reason. It stays `failed` only where even every such comment could
+not make up the required count. If a retry reads the same, a person opens the
+comments on the forge and has the comment's author re-post it, or remove it,
+in the shape the forge documents. A merging account whose type the forge
+gave in another shape (GitLab's `bot` flag, a Gitea id that is not a number)
+leaves the `merge` check `pending`. A merge time that is not a time fails the
+`merge` check. Gitea's `"statuses": null`
+reads as no statuses yet. A CI run whose URL is not text is never evidence;
+the merge commit's URL stands in for it.
 
 | Exit code | Verdict | What to do |
 | --- | --- | --- |
 | 0 | `confirmed` | Record the `evidence` entries. |
 | 0 | `confirmed_after_repair` | Delivered, but CI on the merge commit failed and the later merge commit you named is green. Record the `evidence` entries; the repair is in `post_merge_ci_repaired`. A consumer that compares the verdict with `confirmed` sees a value it does not know and records nothing until it learns this one; one that reads only the exit code records the delivery. |
 | 3 | `not_confirmed` | Do not record delivery. Report the failed checks. |
-| 4 | `pending` | Do not record delivery. CI is running, the PR is not merged yet, or the forge (or a diff for the patch identity) was unavailable: check again later. |
+| 4 | `pending` | Do not record delivery. CI is running, the PR is not merged yet, the forge (or a diff for the patch identity) was unavailable, or an answer of the forge was malformed: check again later. |
 | 2 | (usage) | Fix the invocation: the reference, `--api-base`, the token (the credential helper's entry or the token file), a pattern. Also when the forge redirects or its next-page link points to another host (use the API base and repository name the forge uses now). Nothing was verified. |
 
 ## Rules

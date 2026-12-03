@@ -127,20 +127,53 @@ def read_pull(forge, kind, number):
         if kind == "gitlab":
             pr = forge.mr = vd.Forge.get(forge, f"/merge_requests/{number}")
             state = {"opened": "open", "locked": "open"}.get(pr.get("state"), pr.get("state"))
-            return {"state": state, "draft": bool(pr.get("draft") or pr.get("work_in_progress")),
+            # draft, and the deprecated work_in_progress beside it (an older server sends draft null): an
+            # absent or null one is left to the other, one of another type makes the flag unreadable
+            given = [pr[f] for f in ("draft", "work_in_progress") if pr.get(f) is not None]
+            readable = given and all(isinstance(f, bool) for f in given)
+            return {"state": state, "draft": any(given) if readable else UNREADABLE,
                     "head": (pr.get("sha") or "").lower(), "base": pr.get("target_branch"),
                     "title": pr.get("title") or "", "url": pr.get("web_url") or "", "raw": pr}
         pr = forge.get(f"/pulls/{number}")
     except vd.NotFound:
         raise vd.UsageError(f"pull request {number} was not found (or the token cannot see it)")
+    if "draft" in pr:
+        draft = pr["draft"] if isinstance(pr["draft"], bool) else UNREADABLE
+    else:  # GitHub always sends the flag; only a Gitea without the field falls back to the title
+        draft = UNREADABLE if kind == "github" or vd.text(pr.get("title")) is None else None
     return {"state": "merged" if pr.get("merged") else pr.get("state"),
-            "draft": bool(pr["draft"]) if "draft" in pr else None,
+            "draft": draft,
             "head": ((pr.get("head") or {}).get("sha") or "").lower(), "base": (pr.get("base") or {}).get("ref"),
             "title": pr.get("title") or "", "url": pr.get("html_url") or "", "raw": pr}
 
 
+def typed_pull(raw, kind):
+    """The decision fields of the pull request that gates reads, each of the type the forge
+    documents, else vd.Malformed: the state and the base branch, and on GitHub and Gitea the merged
+    flag. A value of another type is never read as false or as empty."""
+    vd.typed(raw, "state", "text", "the pull request's state")
+    if kind == "gitlab":
+        vd.typed(raw, "target_branch", "text", "the merge request's target_branch")
+        return
+    vd.typed(raw, "merged", "boolean", "the pull request's merged flag")
+    vd.typed(vd.typed(raw, "base", "object", "the pull request's base"), "ref", "text", "the pull request's base.ref")
+
+
+# The draft flag the forge gave in a shape it does not document: the draft check is pending.
+UNREADABLE = "unreadable"
+
+
 def draft_state(kind, pr, prefixes):
-    """(draft, basis)."""
+    """(draft, basis); draft is UNREADABLE when the forge's flag is not a boolean."""
+    if pr["draft"] == UNREADABLE:
+        if kind == "gitlab":
+            if any(pr["raw"].get(f) is not None for f in ("draft", "work_in_progress")):
+                return UNREADABLE, "the forge's draft flag is not a boolean (draft, work_in_progress)"
+            return UNREADABLE, "the forge sent no draft flag (draft, work_in_progress)"
+        if "draft" not in pr["raw"]:
+            return UNREADABLE, ("the forge sent no draft flag" if kind == "github"
+                                else "the forge sent no draft flag and no title to read one from")
+        return UNREADABLE, "the forge's draft flag is not a boolean"
     if pr["draft"] is not None:
         return pr["draft"], "the forge's draft flag"
     title = pr["title"].upper()
@@ -152,7 +185,7 @@ def draft_state(kind, pr, prefixes):
 
 def base_tip(forge, kind, branch):
     """The base branch's current tip SHA."""
-    if not branch:
+    if not isinstance(branch, str) or not branch:
         raise ValueError("the forge does not name the base branch")
     if kind == "gitlab":
         path = "/repository/branches/" + urllib.parse.quote(branch, safe="")
@@ -356,44 +389,20 @@ def owner_risk(items, gate):
     risk line", and still reports the lines already read."""
     by_url = {}
     for c in items:
-        if isinstance(c.get("url"), str) and c["url"]:
+        if vd.text(c.get("url")):
             by_url.setdefault(c["url"], []).append(c)
     risks, complete = [], True
     for r in gate["reviews"]:
         if r["status"] != "ready":
             continue
         url = r.get("url")
-        found = by_url.get(url) if isinstance(url, str) else None
+        found = by_url.get(url) if vd.text(url) else None
         if not found:
             complete = False
             continue
         risks += [{"review": r["review"], "url": url, "author": r.get("author"), "line": line[:MAX_LINE]}
                   for c in found for line in owner_lines(c.get("body"), OWNER_RISK, fences=False)]
     return risks, complete
-
-
-def unreadable_comments(items, kind):
-    """What makes a comment of the pull request unreadable for the review selection, or None. A
-    missing or wrongly typed value there can lose a newer review, and an older one would count in its
-    place: no body or an empty one (skipped as no review; no forge's API stores an empty comment), a
-    creation time that is not a time (ordered as the oldest), no author (not allowed by an author
-    list), or on GitHub no author association (not trusted). The reviews check is then pending. A
-    formal review is never counted, so its fields are not read here."""
-    def readable(v):  # the selector's own text check (a string that encodes as UTF-8), and not blank
-        return vd.text(v) is not None and bool(v.strip())
-
-    for c in items:
-        if c.get("formal"):
-            continue
-        if not readable(c.get("body")):
-            return "a comment came without its text"
-        if not (readable(c.get("created_at")) and vd.when(c["created_at"])):
-            return "a comment came without a readable creation time"
-        if not readable(c.get("author")):
-            return "a comment came without its author"
-        if kind == "github" and not readable(c.get("association")):
-            return "a comment came without its author association"
-    return None
 
 
 def rounds_entry(line):
@@ -448,6 +457,7 @@ def owner_rounds(forge, kind, pr, items):
 
 def gates(args, forge, kind, owner, repo, number):
     pr = read_pull(forge, kind, number)
+    typed_pull(pr["raw"], kind)
     state = {"name": "state", "state": pr["state"], "status": "passed" if pr["state"] == "open" else "failed"}
     if pr["state"] != "open":
         state["detail"] = "already merged" if pr["state"] == "merged" else "closed without merging"
@@ -459,14 +469,21 @@ def gates(args, forge, kind, owner, repo, number):
         unread = None
     except Exception as e:  # a forge value of a shape the reader did not expect: pending, never "no line"
         risks, complete, unread = [], False, type(e).__name__
-    if reviews["status"] != "failed":
-        unreadable = unreadable_comments(items, kind)
-        if unreadable:
-            reviews.update(status="pending", detail=f"{unreadable}, so a review may be missed: retry")
-        elif not complete:
+    association = vd.by_association(args, kind)
+    reasons = vd.unreadable_reasons(items, kind, association)
+    status = vd.reviews_after_unreadable(reviews["status"], reviews["ready"], args.required_reviews, reasons,
+                                         spare=vd.spare_unreadable(items, kind, association))
+    if reasons and status == "pending":
+        reviews.update(status="pending", detail=vd.unreadable_detail(reasons[0]))
+    elif reviews["status"] != "failed":
+        if not complete:
             reviews.update(status="pending", detail="a counted review's text could not be read"
                            + (f" ({unread})" if unread else "") + ": retry")
-    checks = [state, {"name": "draft", "draft": draft, "basis": basis, "status": "failed" if draft else "passed"},
+    draft_check = {"name": "draft", "draft": draft, "basis": basis,
+                   "status": "pending" if draft == UNREADABLE else "failed" if draft else "passed"}
+    if draft == UNREADABLE:
+        draft_check["detail"] = f"{basis}: retry"
+    checks = [state, draft_check,
               reviews, ci_gate(args, forge, kind, pr)]
     statuses = {c["status"] for c in checks}
     status = "not_ready" if "failed" in statuses else "pending" if "pending" in statuses else "ready"
@@ -1728,9 +1745,9 @@ def build_parser():
 def error_doc(command, e):
     if command == "merge-check":
         return vd.failure(e)
-    kind = ("usage" if isinstance(e, vd.UsageError) else "unavailable" if isinstance(e, vd.Unavailable)
-            else "not_found")
-    code = {"usage": EXIT_USAGE, "unavailable": EXIT_PENDING}.get(kind, EXIT_NOT_READY)
+    kind = ("usage" if isinstance(e, vd.UsageError) else "malformed" if isinstance(e, vd.Malformed)
+            else "unavailable" if isinstance(e, vd.Unavailable) else "not_found")
+    code = {"usage": EXIT_USAGE, "unavailable": EXIT_PENDING, "malformed": EXIT_PENDING}.get(kind, EXIT_NOT_READY)
     error = {"kind": kind, "message": str(e) if kind != "not_found" else "a record the pull request refers to was not found"}
     if command in ("wait-review", "request-review", "post-review") + LOCAL:
         return {"outcome": "error", "error": error}, code
@@ -1844,7 +1861,7 @@ def summary(command, doc):
     if doc["status"] == "person_merge_only":
         held = sorted({r["review"] for r in doc["owner_risk"]})
         return (f"gates: ready for a person's merge only at {doc['pr']['head_sha']}: OWNER-RISK in review "
-                + ", ".join(held) + "; no merge follows from this answer by itself: tell the person")
+                + ", ".join(held) + "; no merge follows from this answer by itself: ask the person")
     return f"gates: {doc['status']} at {doc['pr']['head_sha'][:12]}" + (": " + "; ".join(reasons) if reasons else "")
 
 
@@ -1921,7 +1938,10 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
         if command == "merge-check":
             doc, code = vd.deliver(args, forge, kind, owner, repo, number)
         elif command == "gates":
-            doc, code = gates(args, forge, kind, owner, repo, number)
+            try:
+                doc, code = gates(args, forge, kind, owner, repo, number)
+            except vd.SHAPE_ERRORS as e:  # a malformed answer: pending, never ready and never a traceback
+                raise vd.malformed(e)
         elif command == "post-review":
             doc, code = post_review(args, env, api_base, forge, kind, owner, repo, number, token, opener)
         elif command == "request-review":

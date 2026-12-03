@@ -9,6 +9,67 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Fixed
+
+- verify-delivery: post-merge CI fails only on a failure word the forge
+  documents (GitHub `failure`, `cancelled`, `timed_out`, `action_required`,
+  `stale`, `startup_failure`; Gitea `error`, `failure`, `warning`; GitLab
+  `failed`, `canceled`, `skipped`). Any other value, unreadable included, is
+  `pending`, so `--ci-repaired-by` no longer repairs a run that never
+  reported a failure. A repair is considered only when every run on the merge
+  commit finished with a documented pass or failure: one still running or
+  unreadable beside a failure refuses it, naming the run. A time reads only
+  where it ends in `Z` or an offset of hours and minutes with nothing after
+  it, and only when the time read, written back in that same form, is the
+  text: an offset of `+00:60`, which the parser would read as one hour more,
+  or an hour of 24 is no time. GitHub's later pull request counts as merged only when its
+  `merged_at` reads as such a time. In verify-delivery and in
+  forge-gates' `gates`, a comment's creation or edit time without its offset
+  is no readable time, so the reviews check is `pending`.
+- verify-delivery and forge-gates: a forge answer that is not of the shape
+  the forge documents (a field absent, null or of another type) gives the
+  error kind `malformed` with exit 4 (`pending`) instead of a traceback, and
+  never a pass. In verify-delivery, a comment that cannot be read makes the
+  reviews `pending` (a newer RETURN could be hidden), a GitLab note's system
+  flag counts only as the boolean, a merge time that cannot be read fails the
+  merge check, Gitea's `"statuses": null` reads as no CI yet, and a run URL
+  that is not text is never evidence. In `gates`, a draft flag that is not a
+  boolean leaves the draft check `pending`, and the `person_merge_only`
+  summary ends "ask the person".
+- verify-delivery and forge-gates: no read on a decision path defaults to a
+  pass any more. A comment without a readable edit time, a GitHub pull
+  request without its draft flag, a merging account of another shape, a
+  GitLab compare without its list of diffs or a version without its head
+  leave the check `pending` or give `malformed`. An unreadable comment that
+  could make up a missing review now holds a failing reviews check at
+  `pending`, and the detail says what a person does if a retry reads the
+  same. `gates` reads the author association only where a review is trusted
+  by it, as verify-delivery does.
+- verify-delivery and forge-gates: a decision field of another type is never
+  read as a number, as false or as empty. A merging account's id of `true`
+  is not the id 1, a GitLab `merge_commit_sha` of `false` is not "no merge
+  commit", and a diff of `null` is not the empty diff of a pure rename: each
+  gives `malformed`. A missing author association holds the reviews check
+  only where the comment's text matches a review trusted by the association,
+  and an unreadable comment already counted READY is not counted again as a
+  review it could supply.
+- verify-delivery: a GitLab field is null only where GitLab documents it as
+  nullable, and absent only where some versions or tokens do not send it. A
+  merge request without its `merge_commit_sha` key is malformed, never a
+  fast-forward; a merged one with neither `merge_user` nor `merged_by` is
+  malformed. An empty diff is a pure rename or mode change only beside
+  `too_large` and `collapsed` both `false`, and a file mode must be octal
+  text. The merging account's login must be a UTF-8 text on every forge, or
+  the merge check is pending: a login with an unpaired surrogate no longer
+  passes `--bot-account` as another account. forge-gates: `gates` reads a
+  counted review's link as text, and Gitea's title, read for the draft check
+  when the draft field is absent, must be a non-empty UTF-8 text too, or the
+  check is pending. SKILL.md names the reads whose answer, when not of the
+  documented shape, makes `request-review` refuse (exit 3): the
+  pull request with its labels, the comments, and the forge's labels. The
+  count of READY reviews and the scope owners line are information and never
+  block the request.
+
 ## [1.50.0] - 2026-12-03
 
 The readiness check and the review rule read the owner's lines.

@@ -294,6 +294,7 @@ class Verify:
 
     def test_custom_review_pattern(self):
         self.comments().append({"id": 5, "user": {"login": "qa"}, "created_at": "2026-09-27T13:20:00Z",
+                                "updated_at": "2026-09-27T13:20:00Z",
                                 "html_url": "https://example.invalid/c/5",
                                 "body": f"QA passed at {HEAD}\n\nVERDICT\nREADY_FOR_HUMAN_MERGE\n"})
         code, doc = self.run_vd("--review", r"qa=QA passed at (?P<sha>[0-9a-f]{7,40})", authors=["--review-author", "qa=qa"])
@@ -302,7 +303,8 @@ class Verify:
 
     def test_a_review_pattern_must_capture_a_commit_sha(self):
         self.comments().append({"id": 6, "user": {"login": "qa"}, "author_association": "MEMBER",
-                                "created_at": "2026-09-27T13:20:00Z", "html_url": "https://example.invalid/c/6",
+                                "created_at": "2026-09-27T13:20:00Z", "updated_at": "2026-09-27T13:20:00Z",
+                                "html_url": "https://example.invalid/c/6",
                                 "body": "QA passed at ../../elsewhere\n\nVERDICT\nREADY_FOR_HUMAN_MERGE\n"})
         code, doc = self.run_vd("--review", r"qa=QA passed at (?P<sha>\S*)", authors=["--review-author", "qa=qa"])
         self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"))
@@ -347,6 +349,40 @@ class Verify:
         self.assertIn("a formal pull-request review, not a comment", formal["reason"])
         self.assertNotIn("evidence", doc)
 
+    def test_a_formal_reviews_time_decides_nothing(self):
+        """The formal review's submitted_at is read only by the review selection's order, and a formal review
+        goes to the ignored list whatever its place: a time that is not one (none, no offset, text after
+        it) ends exactly as a valid time does, both where the head's only READY review is a formal one and
+        where a newer RETURN is a formal one beside READY comments."""
+        if self.forge != "github":
+            self.skipTest("only GitHub's formal reviews are read")
+        external = next(c for c in self.comments() if c["body"].startswith("[example-bot") and HEAD in c["body"])
+
+        def outcome(baseline, submitted_at):
+            self.fake = FakeForge(self.forge)
+            body = external["body"]
+            if baseline == "only READY is formal":
+                self.drop_external_at_head()
+            else:
+                body = body.replace("READY_FOR_HUMAN_MERGE", "RETURN_TO_IMPLEMENTATION")
+            self.fake.data["reviews"] = [{"id": 99, "user": dict(external["user"]), "state": "COMMENTED", "body": body,
+                                          "submitted_at": submitted_at, "html_url": "https://example.org/review/99",
+                                          "author_association": "OWNER"}]
+            code, doc = self.run_vd()
+            reviewed = self.check(doc, "reviewed_head")
+            formal = [i["reason"] for i in reviewed["ignored"] if i["url"] == "https://example.org/review/99"]
+            return code, doc["verdict"], [c["status"] for c in doc["checks"]], reviewed["reviews"], formal
+
+        valid = "2026-09-27T13:10:00Z"  # after every comment, before the merge (13:30)
+        for baseline, expected in (("only READY is formal", (3, "not_confirmed")), ("a newer RETURN is formal", (0, "confirmed"))):
+            want = outcome(baseline, valid)
+            self.assertEqual(want[:2], expected)
+            self.assertEqual(len(want[4]), 1)
+            for stamp in ("2026-09-27T13:10:00", "2026-09-27T13:10:00Z:30", "2026-09-27T13:10:00+00:00:30",
+                          "2026-09-27T13:10:00+00:60", "unknown", None):
+                with self.subTest(baseline=baseline, submitted_at=stamp):
+                    self.assertEqual(outcome(baseline, stamp), want)
+
     def test_merger_and_bot_account_logins_ignore_case(self):
         # logins are case-insensitive on both forges, as --review-author already treats them
         code, _ = self.run_vd("--merger", "MAINTAINER")
@@ -360,6 +396,18 @@ class Verify:
         self.assertEqual((code, self.check(doc, "merge")["account_type"]), (3, "Bot"))
         code, doc = self.run_vd("--merger", "someone-else")
         self.assertIn("allowlist", self.check(doc, "merge")["detail"])
+
+    def test_a_merger_login_that_is_not_text_is_no_account(self):
+        # the external review's reproduction on this forge: a lone surrogate after the login listed
+        # with --bot-account no longer matches it, and must not leave a person behind
+        self.fake.data["pull"]["merged_by"]["login"] = "maintainer\ud800"
+        for args in (["--bot-account", "maintainer"], [], ["--allow-bot-merge"], ["--merger", "maintainer"]):
+            with self.subTest(args=args):
+                code, doc = self.run_vd(*args)
+                self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+                merge = self.check(doc, "merge")
+                self.assertEqual((merge["status"], merge["account_type"], merge["merged_by"]), ("pending", "unreadable", None))
+                self.assertNotIn("evidence", doc)
 
     def test_tree_mismatch(self):
         merge = self.fake.data["git_commit_merge"]
@@ -385,6 +433,50 @@ class Verify:
             self.fake.data["status"] = {"state": "", "statuses": []}
         code, doc = self.run_vd()
         self.assertEqual((code, doc["verdict"]), (4, "pending"))
+
+    # ---- answers not of the shape the forge documents: pending or failed, never a traceback
+    def test_a_malformed_answer_is_pending_with_its_kind(self):
+        self.fake.data["pull"]["head"] = "x"
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"], doc["error"]["kind"]), (4, "pending", "malformed"), json.dumps(doc))
+        self.assertIn("not of the shape it documents", doc["error"]["message"])
+
+    def test_a_comment_without_its_text_makes_the_reviews_pending(self):
+        # a newer comment that cannot be read may be a RETURN that supersedes the READY review
+        c = copy.deepcopy(self.comments()[-1])
+        c.update(id=99, body=None)
+        self.comments().append(c)
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc))
+        reviewed = self.check(doc, "reviewed_head")
+        self.assertEqual(reviewed["status"], "pending")
+        self.assertIn("without its text", reviewed["detail"])
+
+    def test_an_unreadable_merge_time_fails_the_merge(self):
+        self.fake.data["pull"]["merged_at"] = 123
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"), json.dumps(doc))
+        merge = self.check(doc, "merge")
+        self.assertEqual(merge["status"], "failed")
+        self.assertIn("the forge does not say when it was merged", json.dumps(merge))
+
+    def test_null_statuses_read_as_no_ci_yet(self):
+        if self.forge != "gitea":
+            self.skipTest("Gitea's answer")
+        self.fake.data["status"] = {"state": "", "statuses": None}
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc))
+        self.assertNotIn("error", doc)
+        self.assertEqual(self.check(doc, "post_merge_ci")["status"], "pending")
+
+    def test_a_run_url_that_is_not_text_is_not_evidence(self):
+        if self.forge == "github":
+            self.fake.data["check_runs"]["check_runs"][0]["html_url"] = 123
+        else:
+            self.fake.data["status"]["statuses"][0]["target_url"] = 123
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"), json.dumps(doc))
+        self.assertTrue(all(isinstance(e["ref"], str) for e in doc["evidence"]), doc["evidence"])
 
     def test_ci_failed(self):
         name = self.ci_fail()
@@ -1126,6 +1218,15 @@ class RepairCases:
         cases = {"no pull request": lambda p: p.clear(),
                  "a commit inside a pull request": lambda p: p.update(merge_commit_sha="d" * 40),
                  "an unmerged pull request": lambda p: p.update(merged=False, merged_at=None),
+                 # GitHub's listing says merged only by a merge time: any other text, or a time
+                 # without its offset, is no such time (the external review's case)
+                 "an unmerged pull request with a merge time that is no time": lambda p: p.update(merged=False, merged_at="unknown"),
+                 "an unmerged pull request with a merge time without its offset": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00"),
+                 # text after the Z or after the offset is no time either (the seventh return's case)
+                 "an unmerged pull request with text after the merge time's Z": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00Z:30"),
+                 "an unmerged pull request with text after the merge time's offset": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00+00:00:30"),
+                 # an offset whose minutes are 60, which the parser reads as one hour more (the eighth return's case)
+                 "an unmerged pull request with offset minutes of 60": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00+00:60"),
                  "the delivered pull request itself": lambda p: p.update(number=42),
                  "another base branch": lambda p: p.update(base={"ref": "release"})}
         for name, edit in cases.items():
@@ -1133,6 +1234,64 @@ class RepairCases:
                 self.fake = FakeForge(self.forge)
                 _, _, code, doc = self.failed_with_repair(pulls=edit)
                 self.assert_not_repaired(code, doc, "is not the merge commit of another merged pull request into main")
+
+    def test_a_ci_state_the_forge_does_not_document_is_pending_and_never_repaired(self):
+        # the external review's case: only the merge commit's answer is malformed, and the later commit's CI
+        # is green. A value the forge does not document is no failure it reported: check 4 is pending, and
+        # the later commit repairs nothing
+        if self.forge == "github":
+            cases = {"a completed run without a conclusion": dict(status="completed", conclusion=None),
+                     "a completed run whose conclusion is no word GitHub has": dict(status="completed", conclusion="unknown_state"),
+                     "a status word GitHub does not have": dict(status="unknown_state", conclusion="failure")}
+        else:
+            cases = {"a status of null": dict(status=None), "a status word Gitea does not have": dict(status="unknown_state")}
+        for name, edit in cases.items():
+            with self.subTest(name):
+                self.fake = FakeForge(self.forge)
+                runs = (self.fake.data["check_runs"]["check_runs"] if self.forge == "github"
+                        else self.fake.data["status"]["statuses"])
+                runs[0].update(edit)
+                self.repair()
+                code, doc = self.run_vd("--ci-repaired-by", LATER)
+                ci = self.check(doc, "post_merge_ci")
+                self.assertEqual((code, doc["verdict"], ci["status"], ci["repaired_by"]["status"]),
+                                 (4, "pending", "pending", "not used"), json.dumps(doc, indent=1))
+                self.assertNotIn("evidence", doc)
+
+    def test_a_run_not_finished_or_unreadable_beside_a_failure_refuses_the_repair(self):
+        """The seventh return's case: two checks failed on the merge commit, and the later commit makes the first
+        succeed while the second did not run and succeed there. A repair is considered only when every run on the
+        merge commit finished with a documented word: one that has not, or cannot be read, refuses it, and
+        check 4 keeps its result (failed)."""
+        def second(edit_github, edit_gitea):
+            return lambda: self.fake.data["check_runs"]["check_runs"][1].update(edit_github) if self.forge == "github"                 else self.fake.data["status"]["statuses"][1].update(edit_gitea)
+        cases = {"an unreadable conclusion": second(dict(conclusion=None), dict(status=None)),
+                 "a state its forge does not document": second(dict(conclusion="unknown_state"), dict(status="unknown_state")),
+                 "a run still in progress": second(dict(status="in_progress", conclusion=None), dict(status="pending"))}
+        later = (lambda runs: runs[1].update(conclusion="skipped")) if self.forge == "github" else (lambda runs: runs.pop(1))
+        for name, spoil in cases.items():
+            with self.subTest(name):
+                self.fake = FakeForge(self.forge)
+                self.ci_fail(0)
+                self.ci_fail(1)
+                spoil()
+                self.repair(later_ci=later)
+                code, doc = self.run_vd("--ci-repaired-by", LATER)
+                self.assert_not_repaired(code, doc, "on the merge commit has not finished or reports a state its forge does not document")
+        with self.subTest("as served, the second failure is still refused"):
+            self.fake = FakeForge(self.forge)
+            self.ci_fail(0)
+            self.ci_fail(1)
+            self.repair(later_ci=later)
+            code, doc = self.run_vd("--ci-repaired-by", LATER)
+            self.assertEqual((code, self.check(doc, "post_merge_ci")["repaired_by"]["status"]), (3, "failed"))
+        with self.subTest("no documented failure, one run unreadable: pending, no repair"):
+            self.fake = FakeForge(self.forge)
+            second(dict(conclusion=None), dict(status=None))()
+            self.repair()
+            code, doc = self.run_vd("--ci-repaired-by", LATER)
+            ci = self.check(doc, "post_merge_ci")
+            self.assertEqual((code, ci["status"], ci["repaired_by"]["status"]), (4, "pending", "not used"), json.dumps(doc, indent=1))
 
     def test_a_failed_check_still_failing_or_absent_on_the_later_commit(self):
         def still(runs):
@@ -1395,10 +1554,46 @@ class GitHub(Verify, RepairCases, unittest.TestCase):
         self.assertEqual({r["author_rule"] for r in self.check(doc, "reviewed_head")["reviews"]}, {"association"})
         forged = self.replace_external_with_forged()
         forged.pop("author_association")
+        # GitHub sends the association on every comment: without it the comment is unreadable, and with
+        # the local review READY it could still make up the two required, so the result is pending.
         code, doc = self.run_vd()
-        self.assertEqual(code, 3)
+        self.assertEqual((code, doc["verdict"]), (4, "pending"))
+        check = self.check(doc, "reviewed_head")
+        self.assertIn("author association missing not trusted", [i["reason"] for i in check["ignored"]])
+        self.assertIn("a person opens the comments on the forge", check["detail"])
+        # Where it could not make up the count (the local review no longer READY), the check fails as before.
+        for c in self.comments():
+            if c["body"].startswith("[oh-code-review"):
+                c["body"] = c["body"].replace("READY_FOR_HUMAN_MERGE", "RETURN_TO_IMPLEMENTATION")
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"))
         self.assertIn("author association missing not trusted",
                       [i["reason"] for i in self.check(doc, "reviewed_head")["ignored"]])
+
+
+    def test_a_missing_association_holds_only_a_review_trusted_by_it(self):
+        # B4: the external review is trusted by its author list and the local one by association. The
+        # external comment without its association is judged by its author alone.
+        external = next(c for c in self.comments() if c["body"].startswith("[example-bot") and HEAD in c["body"])
+        external.pop("author_association")
+        code, doc = self.run_vd("--review-author", "external=maintainer")
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"), json.dumps(doc, indent=1))
+        # The reverse: a comment whose text matches the review trusted by association, without it,
+        # still holds the check pending.
+        next(c for c in self.comments() if c["body"].startswith("[oh-code-review")).pop("author_association")
+        code, doc = self.run_vd("--review-author", "external=maintainer")
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("without its author association", self.check(doc, "reviewed_head")["detail"])
+
+    def test_an_unreadable_ready_review_is_not_counted_twice(self):
+        # Two reviews required and only one READY, whose own edit time is unreadable: it cannot supply the
+        # missing one as well, so the check fails instead of waiting for a retry.
+        self.drop_external_at_head()
+        local = next(c for c in self.comments() if c["body"].startswith("[oh-code-review"))
+        local["updated_at"] = None
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"), json.dumps(doc, indent=1))
+        self.assertEqual(self.check(doc, "reviewed_head")["status"], "failed")
 
 
 class Gitea(Verify, RepairCases, unittest.TestCase):
@@ -1655,6 +1850,119 @@ class GitLab(unittest.TestCase):
         merge = self.check(doc, "merge")
         self.assertEqual((merge["status"], merge["account_type"]), ("failed", "Bot"))
 
+    def test_a_merger_id_of_another_type_is_never_read_as_a_number(self):
+        # B1: true is not the id 1. Without --allow-bot-merge the account's type decides, and user 1 is a
+        # person here: read as 1, the merge would pass as that person's.
+        self.load("fast_forward")
+        self.mr["merge_user"]["id"] = True
+        person = {"id": 1, "username": "someone-else", "bot": False}
+        self.fake.overrides = {"/users/1": lambda req: Response(200, json.dumps(person).encode())}
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("merge_user.id is not an integer", json.dumps(doc))
+        # a bot flag of another type is never read as false either (the user record's own type)
+        self.load("fast_forward")
+        user = self.mr["merge_user"]["id"]
+        record = {"id": user, "username": self.mr["merge_user"]["username"], "bot": "false"}
+        self.fake.overrides = {f"/users/{user}": lambda req: Response(200, json.dumps(record).encode())}
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("bot flag is not a boolean", json.dumps(doc))
+
+    def test_a_merge_commit_sha_of_another_type_is_not_a_fast_forward(self):
+        # B2: false is not "no merge commit". Read as one, the head would stand in for the merged commit
+        # and the content check would compare the head with itself.
+        self.load("merge_commit")
+        self.mr["merge_commit_sha"] = False
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("merge_commit_sha is not a full SHA", json.dumps(doc))
+        self.load("squash")
+        self.mr["squash_commit_sha"] = 0
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual(code, 4)
+
+    def test_a_null_diff_is_not_a_pure_rename(self):
+        # B3: a renamed file with diff null is not the empty diff of a pure rename (which keeps its identity)
+        self.load("merge_commit")
+        reviewed, _ = [x["body"] for p, x in self.fake.answers.items() if "unidiff=true" in p]
+        rename = dict(reviewed["diffs"][1], renamed_file=True, new_path="moved.py", diff="", too_large=False)
+        self.assertIn(b"rename from", vd.gitlab_diff([rename]))
+        for value in (None, False, 0, [], {}):
+            with self.subTest(diff=value), self.assertRaises(vd.Malformed):
+                vd.gitlab_diff([dict(rename, diff=value)])
+
+    def test_an_absent_merge_commit_sha_is_not_a_fast_forward(self):
+        # GitLab always sends both SHAs, null for none: an absent key is malformed even where every
+        # commit has green CI, so the head is never verified against itself. Null stays a fast-forward.
+        self.load("merge_commit")
+        green = json.dumps(self.fake.body("/pipelines")).encode()
+        self.fake.overrides = {"/pipelines": lambda req: Response(200, green)}
+        del self.mr["merge_commit_sha"]
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("merge_commit_sha is not a full SHA", json.dumps(doc))
+        self.load("fast_forward")
+        self.assertIsNone(self.mr["merge_commit_sha"])
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"), json.dumps(doc, indent=1))
+
+    def test_an_empty_diff_is_complete_only_with_both_size_flags_false(self):
+        # B2: a pure rename's empty diff is the whole change only where GitLab says, with the booleans
+        # false, that it neither found the file too large nor collapsed it. Beside an empty diff, either
+        # flag absent, null or of another type leaves the file without an identity.
+        self.load("merge_commit")
+        reviewed, _ = [x["body"] for p, x in self.fake.answers.items() if "unidiff=true" in p]
+        rename = dict(reviewed["diffs"][1], renamed_file=True, new_path="moved.py", diff="", too_large=False, collapsed=False)
+        self.assertIn(b"rename from", vd.gitlab_diff([rename]))
+        for flag in ("too_large", "collapsed"):
+            for value in ("absent", None, 0, "", [], {}, True):
+                broken = {k: v for k, v in rename.items() if k != flag} if value == "absent" else dict(rename, **{flag: value})
+                with self.subTest(flag=flag, value=value), self.assertRaises((ValueError, vd.Malformed)):
+                    vd.gitlab_diff([broken])
+        # beside a diff with hunks an older server's missing collapsed is fine
+        edit = {k: v for k, v in reviewed["diffs"][0].items() if k != "collapsed"}
+        self.assertTrue(vd.gitlab_diff([edit]))
+
+    def test_a_file_mode_is_octal_text(self):
+        # B3: the mode builds the header the identity hashes, so 100644 and "100644" must not read alike
+        self.load("merge_commit")
+        reviewed, _ = [x["body"] for p, x in self.fake.answers.items() if "unidiff=true" in p]
+        added = next(d for d in reviewed["diffs"] if d["new_file"])
+        self.assertIn(b"new file mode 100644", vd.gitlab_diff([added]))
+        for field in ("a_mode", "b_mode"):
+            for value in (100644, None, True, "", "10064x", []):
+                with self.subTest(field=field, value=value), self.assertRaises(vd.Malformed):
+                    vd.gitlab_diff([dict(added, **{field: value})])
+            with self.subTest(field=field, value="absent"), self.assertRaises(vd.Malformed):
+                vd.gitlab_diff([{k: v for k, v in added.items() if k != field}])
+
+    def test_a_merged_request_names_its_merger_in_one_of_two_fields(self):
+        # merge_user came beside the deprecated merged_by, so either may be absent; both absent on a
+        # merged request is malformed, never "no merger"
+        self.load("merge_commit")
+        del self.mr["merged_by"]
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"), json.dumps(doc, indent=1))
+        del self.mr["merge_user"]
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("neither merge_user nor merged_by", json.dumps(doc))
+
+    def test_a_merger_username_that_is_not_text_is_no_account(self):
+        # the external review's reproduction: the fast-forward request, its merger listed with
+        # --bot-account, and only merge_user.username changed by a JSON-escaped lone surrogate
+        self.load("fast_forward")
+        code, doc = self.run_vd("--bot-account", "maintainer")
+        self.assertEqual((code, self.check(doc, "merge")["account_type"]), (3, "Bot"))
+        self.mr["merge_user"]["username"] += "\ud800"
+        for args in (["--bot-account", "maintainer"], [], ["--allow-bot-merge"]):
+            with self.subTest(args=args):
+                code, doc = self.run_vd(*args)
+                self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+                merge = self.check(doc, "merge")
+                self.assertEqual((merge["status"], merge["account_type"]), ("pending", "unreadable"))
+
     def test_without_a_bot_flag_the_merger_is_not_taken_for_a_person(self):
         # the flag is on the user record only, and it needs a token: without it, the account is unknown
         self.load("fast_forward")
@@ -1726,7 +2034,9 @@ class GitLab(unittest.TestCase):
         note = self.fake.body("/merge_requests/3/notes")[0]
         note["body"] = note["body"].replace(head, earlier)
         change = {"compare_timeout": False, "diffs": [{"old_path": "README.md", "new_path": "README.md", "a_mode": "100644",
-                                                       "b_mode": "100644", "diff": "@@ -1 +1 @@\n-a\n+b\n", "too_large": False}]}
+                                                       "b_mode": "100644", "diff": "@@ -1 +1 @@\n-a\n+b\n", "too_large": False,
+                                                       "new_file": False, "renamed_file": False, "deleted_file": False,
+                                                       "collapsed": False}]}
         self.fake.overrides = {"/repository/compare": lambda req: Response(200, json.dumps(change).encode())}
         return head, earlier
 
@@ -1832,6 +2142,16 @@ class GitLab(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual({r["review"]: r["status"] for r in self.check(doc, "reviewed_head")["reviews"]}["external"], "missing")
 
+    def test_a_system_flag_that_is_not_a_boolean_makes_the_reviews_pending(self):
+        # a note is dropped as a system note only when the flag is true; "false" as text is neither
+        self.load("fast_forward")
+        self.fake.body("/merge_requests/3/notes")[0]["system"] = "false"
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc))
+        reviewed = self.check(doc, "reviewed_head")
+        self.assertEqual(reviewed["status"], "pending")
+        self.assertIn("system flag", reviewed["detail"])
+
     def test_a_fast_forward_compares_from_the_requests_base(self):
         # a review of an earlier head, then a fast-forward of a request with two commits: the
         # merged change starts at the request's base, not at the head's first parent
@@ -1882,7 +2202,9 @@ class GitLab(unittest.TestCase):
         compare of the head and the merge commit lists a change, so the trees differ."""
         self.load("merge_commit")
         straight = next(x for p, x in self.fake.answers.items() if "straight=true" in p)
-        straight["body"]["diffs"] = [{"old_path": "other.txt", "new_path": "other.txt", "diff": "@@ -1 +1 @@\n-a\n+b\n"}]
+        straight["body"]["diffs"] = [{"old_path": "other.txt", "new_path": "other.txt", "a_mode": "100644", "b_mode": "100644",
+                                      "new_file": False, "renamed_file": False, "deleted_file": False,
+                                      "too_large": False, "collapsed": False, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]
         return [x["body"] for p, x in self.fake.answers.items() if "unidiff=true" in p]
 
     def test_the_patch_identity_carries_a_review_over_a_moved_base(self):
@@ -1946,7 +2268,8 @@ class GitLab(unittest.TestCase):
                 vd.gitlab_diff([broken])
         # deleting a file and emptying it differ only in the mode line
         hunk = "@@ -1 +0,0 @@\n-a\n"
-        common = {"old_path": "f", "new_path": "f", "a_mode": "100644", "diff": hunk, "too_large": False}
+        common = {"old_path": "f", "new_path": "f", "a_mode": "100644", "diff": hunk, "too_large": False,
+                  "new_file": False, "renamed_file": False, "deleted_file": False, "collapsed": False}
         deleted = vd.gitlab_diff([dict(common, b_mode="0", deleted_file=True)])
         emptied = vd.gitlab_diff([dict(common, b_mode="100644")])
         self.assertIn(b"deleted file mode 100644", deleted)
@@ -1959,6 +2282,8 @@ class GitLab(unittest.TestCase):
         # holding "\n@@". Such a path, or one with replaced bytes, has no identity at all.
         def entry(path):
             return {"old_path": path, "new_path": path, "a_mode": "100644", "b_mode": "100644",
+                    "new_file": False, "renamed_file": False, "deleted_file": False,
+                    "too_large": False, "collapsed": False,
                     "diff": f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"}
         binary = dict(entry("x\n@@ y"), diff="Binary files a/x\n@@ y and b/x\n@@ y differ\n")
         headers_only = dict(entry("x"), diff="--- a/x\n+++ b/x\n", too_large=False)  # text, but no hunk
@@ -2040,6 +2365,20 @@ class GitLabRepair(unittest.TestCase):
                          [{"kind": "post_merge_ci_repaired", "ref": green["web_url"]}])
         asked = [urllib.parse.unquote(r["url"]) for r in self.case.fake.requests]
         self.assertTrue(any(f"/repository/merge_base?refs[]={self.merged}&refs[]={LATER}" in u for u in asked))
+
+    def test_a_pipeline_status_gitlab_does_not_document_is_pending_and_never_repaired(self):
+        # only the merge commit's pipeline is malformed, and the later one is green: no failure GitLab
+        # reported, so check 4 is pending and the later commit repairs nothing
+        for status in (None, "unknown_state"):
+            with self.subTest(status=status):
+                self.serve()
+                body = json.dumps([{**self.pipeline, "status": status}]).encode()
+                self.case.fake.overrides[f"/pipelines?sha={self.merged}"] = lambda req, body=body: Response(200, body)
+                code, doc = self.run_vd("--ci-repaired-by", LATER)
+                ci = self.case.check(doc, "post_merge_ci")
+                self.assertEqual((code, doc["verdict"], ci["status"], ci["repaired_by"]["status"]),
+                                 (4, "pending", "pending", "not used"), json.dumps(doc, indent=1))
+                self.assertNotIn("evidence", doc)
 
     def test_without_the_flag_a_red_pipeline_stays_not_confirmed(self):
         self.serve()
@@ -2150,6 +2489,51 @@ class GitLabRepair(unittest.TestCase):
         for name, (pipelines, words) in cases.items():
             with self.subTest(name):
                 self.assert_refused(words, pipelines=pipelines)
+
+
+class Times(unittest.TestCase):
+    """`when` reads a time only where it ends in Z or in an offset of hours and minutes, with nothing after it,
+    and only where the time read, written back in the form it was read in, is the text."""
+
+    def test_each_forges_real_forms_still_read(self):
+        utc = datetime.timezone.utc
+        cases = {"2026-09-28T10:00:00Z": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # GitHub
+                 "2026-09-28T12:00:00+02:00": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # Gitea
+                 "2026-09-28T07:00:00-03:00": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # Gitea, west of UTC
+                 "2026-09-28T10:00:00.000Z": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # GitLab
+                 "2026-09-28T10:00:00.000+00:00": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # GitLab
+                 "2026-09-28T10:00:00.5Z": datetime.datetime(2026, 9, 28, 10, 0, 0, 500000, tzinfo=utc)}
+        for stamp, expected in cases.items():
+            with self.subTest(stamp):
+                t = vd.when(stamp)
+                self.assertEqual(t, expected)
+                self.assertIsNotNone(t.tzinfo)
+
+    def test_text_after_the_offset_or_no_offset_is_no_time(self):
+        for stamp in ("2026-09-28T10:00:00Z:30", "2026-09-28T10:00:00+00:00:30", "2026-09-28T10:00:00ZZ",
+                      "2026-09-28T10:00:00Z ", " 2026-09-28T10:00:00Z", "2026-09-28T10:00:00", "2026-09-28",
+                      "2026-09-28T10:00:00+0200", "2026-09-28T10:00:00.1234567Z", "٢026-09-28T10:00:00Z",
+                      "unknown", "", None, 1732445194):
+            with self.subTest(stamp=stamp):
+                self.assertIsNone(vd.when(stamp))
+
+    def test_a_form_the_parser_normalises_or_forgives_is_no_time(self):
+        for stamp in ("2026-09-28T10:00:00+00:60",  # the eighth return's case: read as +01:00
+                      "2026-09-28T10:00:00-00:60", "2026-09-28T10:00:00+05:99", "2026-09-28T10:00:00+24:00",
+                      "2026-09-28T10:00:00-00:00", "2026-09-28T24:00:00Z", "2026-09-28T23:59:60Z",
+                      "2026-09-28T10:60:00Z", "2026-13-01T10:00:00Z", "2026-02-30T10:00:00Z",
+                      "2026-09-28T10:00:00z", "2026-09-28t10:00:00Z", "2026-09-28 10:00:00Z"):
+            with self.subTest(stamp=stamp):
+                self.assertIsNone(vd.when(stamp))
+
+    def test_the_last_offset_and_fraction_digits_still_read(self):
+        utc = datetime.timezone.utc
+        for stamp, expected in {"2026-09-28T10:00:00+23:59": datetime.datetime(2026, 9, 27, 10, 1, tzinfo=utc),
+                                "2026-09-28T10:00:00-23:59": datetime.datetime(2026, 9, 29, 9, 59, tzinfo=utc),
+                                "2026-09-28T10:00:00.120Z": datetime.datetime(2026, 9, 28, 10, 0, 0, 120000, tzinfo=utc),
+                                "2026-09-28T10:00:00.123456-01:30": datetime.datetime(2026, 9, 28, 11, 30, 0, 123456, tzinfo=utc)}.items():
+            with self.subTest(stamp):
+                self.assertEqual(vd.when(stamp), expected)
 
 
 class CredentialStore(unittest.TestCase):

@@ -68,7 +68,17 @@ author association, on GitLab the system flag) must have the type the forge
 documents before any filter or trust rule sees the comment: a comment that
 fails refuses the request and is never dropped. An outage gives the
 error document with exit 4 and a usage error exit 2, as for every command,
-and nothing is written then either. The checks:
+and nothing is written then either. An answer to one of the reads the
+refusals stand on (the pull request with its labels, the comments, and the
+forge's labels) that is not of the shape the forge documents, a listing page
+that is not a list of objects included, ends as the outcome `refused`,
+exit 3, naming the read: `request-review` reads strictly, where `gates` and
+`merge-check` give the kind `malformed` with exit 4. It is never a
+traceback, and nothing is written. The count of READY reviews (`reviews`)
+and the scope owners line (`scope_owners`) are information: an answer there
+that cannot be read is reported as an error or as `unknown`, and never
+blocks the request.
+The checks:
 
 - `state`: the pull request is open (on GitLab `opened`; a `locked` one is
   being merged and refused).
@@ -193,7 +203,12 @@ Whether the current head is ready for a person to merge. `status` is `ready`
 - `draft`: it is not a draft. GitHub and GitLab say so directly; Gitea too
   when its API has the field, otherwise a title starting with `WIP:` or
   `[WIP]` (any case) counts as a draft. An installation with its own prefixes
-  replaces them with `--draft-prefix` (repeatable).
+  replaces them with `--draft-prefix` (repeatable). A draft flag that is not
+  a boolean leaves the check `pending`, with that reason, and so does a
+  GitHub answer without the flag or a Gitea one with neither the flag nor a
+  title that is a non-empty UTF-8 text. On GitLab either `draft` or
+  `work_in_progress` decides; one of them null or absent is left to the
+  other.
 - `reviews`: the required reviews are `ready`. The latest trusted review that
   names the current head counts, even when a newer one names an older head; a
   newer review of the head always supersedes an earlier one. A review names
@@ -252,8 +267,11 @@ The owner's lines of the review rule (oh-code-review,
     already read are still reported. A comment that came without a value
     the review selection reads also makes the check `pending`, since a
     newer review could be lost that way: no body or an empty one, a
-    creation time that is not a time, no author, or on GitHub no author
-    association.
+    creation or edit time that is not a time, no author, or on GitHub no
+    author association where a review is trusted by it. The check stays
+    `not_ready` only where even every such comment could not make up the
+    required count. If a retry reads the same, a person has the comment
+    re-posted, or removed, in the shape the forge documents.
 - `OWNER-ROUNDS: <n> for <the unsafe state>`. Each such line in the pull
   request's comments is reported in `owner_rounds` with its author,
   `source`, `rounds` and `state`. It counts only where it starts a line,

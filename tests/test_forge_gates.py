@@ -287,6 +287,23 @@ class GatesContract(Gates):
                          {"local": ("ready", True), "external": ("ready", True)})
         self.assertFalse(any("/compare" in r["url"] for r in self.fake.requests), "no identity is read for the head's own review")
 
+    def test_comment_times_without_their_offset_are_no_times(self):
+        """A time without its offset is no time the forge documents. Every comment's time without it (the
+        sweep's offsetless kind, which ordered them all alike and read ready): the reviews are pending.
+        One beside times with theirs: the answer is malformed, pending too. Never ready."""
+        original = [dict(c) for c in self.comments]
+        for name, which in (("every comment", None), ("the local review only", 1)):
+            with self.subTest(name):
+                self.comments[:] = [dict(c) for c in original]
+                for i, c in enumerate(self.comments):
+                    if which is None or i == which:
+                        c["created_at"] = c["updated_at"] = "2026-09-28T10:00:00"
+                self.publish_comments()
+                code, doc = self.gates()
+                self.assertEqual((code, doc["status"]), (4, "pending"), json.dumps(doc, indent=1))
+                if which is None:
+                    self.assertEqual(self.check(doc, "reviews")["status"], "pending")
+
     def test_a_newer_review_of_an_older_head_does_not_displace_the_heads(self):
         self.comment(review("example-bot", OLD, "RETURN_TO_IMPLEMENTATION"), minutes=-5)
         code, doc = self.gates()
@@ -1245,6 +1262,8 @@ class OwnerLinesContract(Gates):
     def assert_control_only(self, code, doc):
         self.assertEqual((code, doc["status"]), (5, "person_merge_only"), json.dumps(doc, indent=1))
         self.assertEqual([(r["review"], r["line"]) for r in doc["owner_risk"]], [("local", CONTROL)])
+        # the answer names whom to turn to: the person decides, nothing else merges it
+        self.assertTrue(fg.summary("gates", doc).endswith("no merge follows from this answer by itself: ask the person"))
 
     def guide_file(self, text, status=200):
         path = ".agents/skills/custom-codereview-guide/SKILL.md"
@@ -1684,6 +1703,17 @@ class GitHubGates(GatesContract, unittest.TestCase):
         code, doc = self.gates()
         self.assertEqual(code, 3)
 
+    def test_a_missing_association_holds_only_a_review_trusted_by_it(self):
+        # B4 in gates: the external review trusted by its author list, the local one by association
+        self.external_at_head().pop("author_association")
+        self.publish_comments()
+        code, doc = self.gates("--review-author", "external=maintainer")
+        self.assertEqual((code, self.review_of(doc)["status"]), (0, "ready"), json.dumps(doc, indent=1))
+        next(c for c in self.comments if c["body"].startswith("[oh-code-review")).pop("author_association")
+        self.publish_comments()
+        code, doc = self.gates("--review-author", "external=maintainer")
+        self.assertEqual((code, self.check(doc, "reviews")["status"]), (4, "pending"), json.dumps(doc, indent=1))
+
     def test_wait_ignores_an_untrusted_comment(self):
         del self.comments[2]
         self.comment(review("example-bot", HEAD), author="drive-by", minutes=-1, association="NONE")
@@ -1776,6 +1806,16 @@ class GiteaGates(GatesContract, unittest.TestCase):
                 self.publish_pr()
                 code, doc = self.gates()
                 self.assertEqual((code, self.check(doc, "draft")["draft"]), (3 if draft else 0, draft))
+        # the external review's case: a title that is not a UTF-8 text (a JSON-escaped lone surrogate
+        # inside the prefix), or an empty one, is no title to read a draft from: pending, never ready
+        for title in ("W\ud800IP: Add the widget", ""):
+            with self.subTest(title=title):
+                self.pr["title"] = title
+                self.publish_pr()
+                code, doc = self.gates()
+                draft = self.check(doc, "draft")
+                self.assertEqual((code, doc["status"], draft["status"], draft["draft"]), (4, "pending", "pending", "unreadable"),
+                                 json.dumps(doc, indent=1))
 
     def test_draft_prefix_replaces_the_defaults(self):
         del self.pr["draft"]
@@ -1856,6 +1896,21 @@ class GitLabGates(GatesContract, unittest.TestCase):
         self.publish_pr()
         code, doc = self.gates()
         self.assertEqual((code, self.check(doc, "draft")["draft"]), (3, True))
+
+    def test_a_malformed_answer_is_pending_with_its_kind(self):
+        self.pr["head_pipeline"] = "x"
+        self.publish_pr()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["error"]["kind"]), (4, "malformed"), json.dumps(doc, indent=1))
+        self.assertIn("not of the shape it documents", doc["error"]["message"])
+
+    def test_a_draft_flag_that_is_not_a_boolean_is_pending(self):
+        self.pr.update(draft="false", work_in_progress=None)
+        self.publish_pr()
+        code, doc = self.gates()
+        draft = self.check(doc, "draft")
+        self.assertEqual((code, draft["status"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("not a boolean", json.dumps(draft))
 
     def test_abbreviated_head_counts_when_unique(self):
         self.external_at_head()["body"] = review("example-bot", HEAD[:9])
