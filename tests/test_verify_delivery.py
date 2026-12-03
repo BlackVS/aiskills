@@ -1458,6 +1458,31 @@ class GitHub(Verify, RepairCases, unittest.TestCase):
                       [i["reason"] for i in self.check(doc, "reviewed_head")["ignored"]])
 
 
+    def test_a_missing_association_holds_only_a_review_trusted_by_it(self):
+        # B4: the external review is trusted by its author list and the local one by association. The
+        # external comment without its association is judged by its author alone.
+        external = next(c for c in self.comments() if c["body"].startswith("[example-bot") and HEAD in c["body"])
+        external.pop("author_association")
+        code, doc = self.run_vd("--review-author", "external=maintainer")
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"), json.dumps(doc, indent=1))
+        # The reverse: a comment whose text matches the review trusted by association, without it,
+        # still holds the check pending.
+        next(c for c in self.comments() if c["body"].startswith("[oh-code-review")).pop("author_association")
+        code, doc = self.run_vd("--review-author", "external=maintainer")
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("without its author association", self.check(doc, "reviewed_head")["detail"])
+
+    def test_an_unreadable_ready_review_is_not_counted_twice(self):
+        # Two reviews required and only one READY, whose own edit time is unreadable: it cannot supply the
+        # missing one as well, so the check fails instead of waiting for a retry.
+        self.drop_external_at_head()
+        local = next(c for c in self.comments() if c["body"].startswith("[oh-code-review"))
+        local["updated_at"] = None
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"), json.dumps(doc, indent=1))
+        self.assertEqual(self.check(doc, "reviewed_head")["status"], "failed")
+
+
 class Gitea(Verify, RepairCases, unittest.TestCase):
     forge = "gitea"
 
@@ -1711,6 +1736,48 @@ class GitLab(unittest.TestCase):
         self.assertEqual((code, doc["verdict"]), (3, "not_confirmed"))
         merge = self.check(doc, "merge")
         self.assertEqual((merge["status"], merge["account_type"]), ("failed", "Bot"))
+
+    def test_a_merger_id_of_another_type_is_never_read_as_a_number(self):
+        # B1: true is not the id 1. Without --allow-bot-merge the account's type decides, and user 1 is a
+        # person here: read as 1, the merge would pass as that person's.
+        self.load("fast_forward")
+        self.mr["merge_user"]["id"] = True
+        person = {"id": 1, "username": "someone-else", "bot": False}
+        self.fake.overrides = {"/users/1": lambda req: Response(200, json.dumps(person).encode())}
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("merge_user.id is not an integer", json.dumps(doc))
+        # a bot flag of another type is never read as false either (the user record's own type)
+        self.load("fast_forward")
+        user = self.mr["merge_user"]["id"]
+        record = {"id": user, "username": self.mr["merge_user"]["username"], "bot": "false"}
+        self.fake.overrides = {f"/users/{user}": lambda req: Response(200, json.dumps(record).encode())}
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("bot flag is not a boolean", json.dumps(doc))
+
+    def test_a_merge_commit_sha_of_another_type_is_not_a_fast_forward(self):
+        # B2: false is not "no merge commit". Read as one, the head would stand in for the merged commit
+        # and the content check would compare the head with itself.
+        self.load("merge_commit")
+        self.mr["merge_commit_sha"] = False
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("merge_commit_sha is not a full SHA", json.dumps(doc))
+        self.load("squash")
+        self.mr["squash_commit_sha"] = 0
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual(code, 4)
+
+    def test_a_null_diff_is_not_a_pure_rename(self):
+        # B3: a renamed file with diff null is not the empty diff of a pure rename (which keeps its identity)
+        self.load("merge_commit")
+        reviewed, _ = [x["body"] for p, x in self.fake.answers.items() if "unidiff=true" in p]
+        rename = dict(reviewed["diffs"][1], renamed_file=True, new_path="moved.py", diff="", too_large=False)
+        self.assertIn(b"rename from", vd.gitlab_diff([rename]))
+        for value in (None, False, 0, [], {}):
+            with self.subTest(diff=value), self.assertRaises(vd.Malformed):
+                vd.gitlab_diff([dict(rename, diff=value)])
 
     def test_without_a_bot_flag_the_merger_is_not_taken_for_a_person(self):
         # the flag is on the user record only, and it needs a token: without it, the account is unknown

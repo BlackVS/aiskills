@@ -30,6 +30,14 @@ content fixes inside existing skills. The current version is in `VERSION`.
   `pending`, and the detail says what a person does if a retry reads the
   same. `gates` reads the author association only where a review is trusted
   by it, as verify-delivery does.
+- verify-delivery and forge-gates: a decision field of another type is never
+  read as a number, as false or as empty. A merging account's id of `true`
+  is not the id 1, a GitLab `merge_commit_sha` of `false` is not "no merge
+  commit", and a diff of `null` is not the empty diff of a pure rename: each
+  gives `malformed`. A missing author association holds the reviews check
+  only where the comment's text matches a review trusted by the association,
+  and an unreadable comment already counted READY is not counted again as a
+  review it could supply.
 
 ## [1.50.0] - 2026-12-03
 

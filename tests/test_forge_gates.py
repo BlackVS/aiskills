@@ -1686,6 +1686,17 @@ class GitHubGates(GatesContract, unittest.TestCase):
         code, doc = self.gates()
         self.assertEqual(code, 3)
 
+    def test_a_missing_association_holds_only_a_review_trusted_by_it(self):
+        # B4 in gates: the external review trusted by its author list, the local one by association
+        self.external_at_head().pop("author_association")
+        self.publish_comments()
+        code, doc = self.gates("--review-author", "external=maintainer")
+        self.assertEqual((code, self.review_of(doc)["status"]), (0, "ready"), json.dumps(doc, indent=1))
+        next(c for c in self.comments if c["body"].startswith("[oh-code-review")).pop("author_association")
+        self.publish_comments()
+        code, doc = self.gates("--review-author", "external=maintainer")
+        self.assertEqual((code, self.check(doc, "reviews")["status"]), (4, "pending"), json.dumps(doc, indent=1))
+
     def test_wait_ignores_an_untrusted_comment(self):
         del self.comments[2]
         self.comment(review("example-bot", HEAD), author="drive-by", minutes=-1, association="NONE")

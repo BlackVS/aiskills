@@ -147,6 +147,18 @@ def read_pull(forge, kind, number):
             "title": pr.get("title") or "", "url": pr.get("html_url") or "", "raw": pr}
 
 
+def typed_pull(raw, kind):
+    """The decision fields of the pull request that gates reads, each of the type the forge
+    documents, else vd.Malformed: the state and the base branch, and on GitHub and Gitea the merged
+    flag. A value of another type is never read as false or as empty."""
+    vd.typed(raw, "state", "text", "the pull request's state")
+    if kind == "gitlab":
+        vd.typed(raw, "target_branch", "text", "the merge request's target_branch")
+        return
+    vd.typed(raw, "merged", "boolean", "the pull request's merged flag")
+    vd.typed(vd.typed(raw, "base", "object", "the pull request's base"), "ref", "text", "the pull request's base.ref")
+
+
 # The draft flag the forge gave in a shape it does not document: the draft check is pending.
 UNREADABLE = "unreadable"
 
@@ -445,6 +457,7 @@ def owner_rounds(forge, kind, pr, items):
 
 def gates(args, forge, kind, owner, repo, number):
     pr = read_pull(forge, kind, number)
+    typed_pull(pr["raw"], kind)
     state = {"name": "state", "state": pr["state"], "status": "passed" if pr["state"] == "open" else "failed"}
     if pr["state"] != "open":
         state["detail"] = "already merged" if pr["state"] == "merged" else "closed without merging"
@@ -456,8 +469,10 @@ def gates(args, forge, kind, owner, repo, number):
         unread = None
     except Exception as e:  # a forge value of a shape the reader did not expect: pending, never "no line"
         risks, complete, unread = [], False, type(e).__name__
-    reasons = vd.unreadable_reasons(items, kind, vd.by_association(args, kind))
-    status = vd.reviews_after_unreadable(reviews["status"], reviews["ready"], args.required_reviews, reasons)
+    association = vd.by_association(args, kind)
+    reasons = vd.unreadable_reasons(items, kind, association)
+    status = vd.reviews_after_unreadable(reviews["status"], reviews["ready"], args.required_reviews, reasons,
+                                         spare=vd.spare_unreadable(items, kind, association))
     if reasons and status == "pending":
         reviews.update(status="pending", detail=vd.unreadable_detail(reasons[0]))
     elif reviews["status"] != "failed":

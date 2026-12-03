@@ -225,7 +225,7 @@ class Forge:
         try:
             return listed(data, key, path)
         except Refused as e:
-            raise Malformed(f"a forge answer is not of the shape it documents: {e}")
+            raise Malformed(f"a forge answer is not of the shape it documents (Refused in listed: {e})")
 
 
 def listed(data, key, path):
@@ -247,7 +247,10 @@ def next_link(header):
 def gitlab_merged(mr):
     """(merged commit, how) of a merged merge request: the merge commit, else the squash commit (a
     fast-forward squash), else the head itself (a fast-forward merge, also when GitLab reports the
-    head as the merge commit). Check 2 and --ci-repaired-by read it this one way."""
+    head as the merge commit). Check 2 and --ci-repaired-by read it this one way. Each SHA is null
+    or a full SHA: another value is Malformed, never read as "no merge commit"."""
+    for f in ("merge_commit_sha", "squash_commit_sha"):
+        typed(mr, f, "sha", f"a GitLab merge request's {f}", optional=True)
     if mr.get("merge_commit_sha") and mr["merge_commit_sha"] != mr.get("sha"):
         return mr["merge_commit_sha"], "squash and merge commit" if mr.get("squash_commit_sha") else "merge commit"
     if mr.get("squash_commit_sha"):
@@ -278,12 +281,23 @@ class GitLabForge(Forge):
         m = re.fullmatch(r"/git/commits/([0-9a-f]+)", path)
         if m:
             c = super().get(f"/repository/commits/{m.group(1)}")
-            return {"sha": c.get("id"), "html_url": c.get("web_url"), "message": c.get("message"),
-                    "parents": [{"sha": p} for p in c.get("parent_ids") or []]}
+            web_url = c.get("web_url")  # an answer that is not an object raises here, and its reader names it
+            parents = typed(c, "parent_ids", "list", "a GitLab commit's parent_ids", optional=True) or []
+            return {"sha": typed(c, "id", "sha", "a GitLab commit's id"), "html_url": web_url,
+                    "message": typed(c, "message", "string", "a GitLab commit's message", optional=True),
+                    "parents": [{"sha": typed({"sha": p}, "sha", "sha", "a GitLab commit's parent id")} for p in parents]}
         raise NotFound(path)  # nothing else is read on GitLab
 
     def pull(self, iid):
         mr = self.mr = super().get(f"/merge_requests/{iid}")
+        # the fields a decision reads, each of the type GitLab documents (nullable where it says so)
+        typed(mr, "state", "text", "a GitLab merge request's state")
+        typed(mr, "target_branch", "text", "a GitLab merge request's target_branch")
+        typed(typed(mr, "diff_refs", "object", "a GitLab merge request's diff_refs", optional=True) or {},
+              "base_sha", "sha", "a GitLab merge request's diff_refs.base_sha", optional=True)
+        for f in ("merge_user", "merged_by"):
+            if typed(mr, f, "object", f"a GitLab merge request's {f}", optional=True) is not None:
+                typed(mr[f], "id", "integer", f"a GitLab merge request's {f}.id")
         state = {"opened": "open", "locked": "open"}.get(mr.get("state"), mr.get("state"))
         merged = mr.get("state") == "merged"
         merged_sha = merged_as = base = None
@@ -309,9 +323,12 @@ class GitLabForge(Forge):
         if uid is None:
             return {}
         try:
-            return self._fetch(f"{self.api}/users/{int(uid)}")[0] or {}
+            record = self._fetch(f"{self.api}/users/{int(uid)}")[0]
         except NotFound:
             return {}
+        typed({"user": record}, "user", "object", "a GitLab user record")
+        typed(record, "bot", "boolean", "a GitLab user record's bot flag", optional=True)
+        return record
 
     def pages(self, path, key=None, strict=False):
         m = re.fullmatch(r"/issues/(\d+)/comments", path)
@@ -355,7 +372,7 @@ class GitLabForge(Forge):
 
     def compare(self, a, b, straight=False):
         data = super().get(f"/repository/compare?from={a}&to={b}" + ("&straight=true" if straight else "&unidiff=true"))
-        if data.get("compare_timeout"):
+        if typed(data, "compare_timeout", "boolean", "a GitLab compare's compare_timeout", optional=True):
             # despite its name, GitLab sets it when the diff overflows its limits: lasting, not a timeout
             raise ValueError("the change is past GitLab's diff limits, so GitLab does not return it in full")
         diffs = data.get("diffs")
@@ -412,7 +429,10 @@ def gitlab_diff(diffs):
     file's "Binary files ... differ" line is kept, so patch_identity refuses it."""
     lines = []
     for d in diffs:
-        old, new = d.get("old_path") or "", d.get("new_path") or ""
+        old = typed(d, "old_path", "text", "a GitLab diff's old_path")
+        new = typed(d, "new_path", "text", "a GitLab diff's new_path")
+        for flag in ("new_file", "renamed_file", "deleted_file"):  # absent or null: not that kind of change
+            typed(d, flag, "boolean", f"a GitLab diff's {flag}", optional=True)
         if any(ord(c) < 0x20 or c in "\x7f\ufffd" for c in old + new):
             # a path over two lines could pass for a header line, and replaced bytes could make two
             # files one: such a path is not rebuilt at all
@@ -426,7 +446,8 @@ def gitlab_diff(diffs):
             lines += [f"old mode {d.get('a_mode')}", f"new mode {d.get('b_mode')}"]
         if d.get("renamed_file"):
             lines += [f"rename from {git_path('', old)}", f"rename to {git_path('', new)}"]
-        text = d.get("diff") or ""
+        # a string, empty for a pure rename or mode change: null is not an empty diff
+        text = typed(d, "diff", "string", f"GitLab's diff of {new}")
         # an empty diff is a pure rename or mode change only where GitLab says the file was not too
         # large: before 18.4 it sends no too_large key, and a large renamed file looks the same
         pure = "too_large" in d and (d.get("renamed_file") or (d.get("a_mode") != d.get("b_mode")
@@ -593,24 +614,25 @@ def check_reviews(items, head, merged_at, specs, verdict_re, kind="github", auth
                                "could carry as well: name the full 40-digit SHA, or pass --accept-short-head-sha "
                                "for a review posted before 1.32.1")
         reviews.append(entry)
+        c["counted_ready"] = entry["status"] == "ready"  # B7 does not count it again as a review it could hide
     ready = sum(r["status"] == "ready" for r in reviews)
     return ready, reviews, ignored
 
 
-def unreadable_comments(items, kind, association=True):
+def unreadable_comments(items, kind, association=()):
     """What makes a comment of the pull request unreadable for the review selection, or None. A
     missing or wrongly typed value there can lose a newer review, and an older one would count in its
     place: no body or an empty one (skipped as no review; no forge's API stores an empty comment), a
     creation time that is not a time (ordered as the oldest), no author (not allowed by an author
-    list), on GitHub no author association (not trusted) when ASSOCIATION, that is when a review is
-    judged by it, and on GitLab a system flag that is not
+    list), on GitHub no author association (not trusted) where its text matches one of the
+    ASSOCIATION patterns, those of the reviews judged by it (by_association), and on GitLab a system flag that is not
     the boolean false (a note is dropped as a system note only when it is true). The reviews check
     is then pending. A formal review is never counted, so its fields are not read here."""
     reasons = unreadable_reasons(items, kind, association)
     return reasons[0] if reasons else None
 
 
-def unreadable_reasons(items, kind, association=True):
+def unreadable_reasons(items, kind, association=()):
     """For each comment that unreadable_comments would name, its reason, in order. An edit time that
     is not a time is one: the selector skips the edit-after-the-merge check without it."""
     def readable(v):  # the selector's own text check (a string that encodes as UTF-8), and not blank
@@ -628,7 +650,8 @@ def unreadable_reasons(items, kind, association=True):
             reasons.append("a comment came without a readable edit time")
         elif not readable(c.get("author")):
             reasons.append("a comment came without its author")
-        elif kind == "github" and association and not readable(c.get("association")):
+        elif (kind == "github" and not readable(c.get("association"))
+              and any(p.search(c["body"]) for p in association)):
             reasons.append("a comment came without its author association")
         elif kind == "gitlab" and c.get("system") is not False:
             reasons.append("a note came with a system flag that is not a boolean")
@@ -644,22 +667,33 @@ def unreadable_detail(reason):
 
 
 def by_association(args, kind):
-    """Whether any required review is trusted by GitHub's author association (no author list for it
-    and no --trust-any-author): only then is a comment's association read."""
-    return kind == "github" and not args.trust_any_author and any(name not in args.review_authors for name, _ in args.reviews)
+    """The patterns of the required reviews trusted by GitHub's author association (no author list
+    for the review and no --trust-any-author). A comment's association is read only where its text
+    matches one of them: a comment that can count only for a review with an author list is judged
+    by its author alone. Empty on Gitea and GitLab, which report no association."""
+    if kind != "github" or args.trust_any_author:
+        return []
+    return [pattern for name, pattern in args.reviews if name not in args.review_authors]
 
 
-def reviews_after_unreadable(status, ready, required, reasons, unsatisfiable=False):
+def reviews_after_unreadable(status, ready, required, reasons, unsatisfiable=False, spare=None):
     """The reviews check's status once the unreadable comments are counted: pending while they could
-    hide a newer review or supply a missing one (READY plus unreadable reaches REQUIRED), else as it
-    was. A check that no comment can satisfy stays failed."""
+    hide a newer review or supply a missing one, else as it was. SPARE is the number of unreadable
+    comments not already counted READY (spare_unreadable; all of REASONS when not given): only those
+    can supply a missing review, so the check waits only while READY plus SPARE reaches REQUIRED. A
+    check that no comment can satisfy stays failed."""
     if not reasons:
         return status
     if status != "failed":
         return "pending"
-    if not unsatisfiable and ready + len(reasons) >= required:
+    if not unsatisfiable and ready + (len(reasons) if spare is None else spare) >= required:
         return "pending"
     return status
+
+
+def spare_unreadable(items, kind, association=()):
+    """How many unreadable comments check_reviews did not count READY: each could supply one more review."""
+    return len(unreadable_reasons([c for c in items if not c.get("counted_ready")], kind, association))
 
 
 def account_type(user, kind, bots):
@@ -753,6 +787,32 @@ def encodes(v):
 
 def integer(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+# The types a decision read takes from a forge answer, each with its test. A value of another type is
+# never read as a number, as false or as empty: true is not the id 1, false is not "no merge commit",
+# and null is not an empty diff.
+TYPES = {
+    "text": ("a non-empty string", lambda v: text(v) is not None),
+    "string": ("a string", lambda v: isinstance(v, str) and encodes(v)),
+    "integer": ("an integer", lambda v: integer(v) is not None),
+    "boolean": ("a boolean", lambda v: isinstance(v, bool)),
+    "sha": ("a full SHA", lambda v: isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{40}", v) is not None),
+    "list": ("a list", lambda v: isinstance(v, list)),
+    "object": ("an object", lambda v: isinstance(v, dict)),
+}
+
+
+def typed(obj, key, kind, what, optional=False):
+    """OBJ[KEY] when it is of type KIND (see TYPES), else Malformed naming WHAT. OPTIONAL, for a field
+    the forge documents as nullable or as sent only by some versions: absent or null is valid and
+    gives None. OBJ itself must be an object."""
+    v = obj.get(key) if isinstance(obj, dict) else None
+    if optional and v is None and isinstance(obj, dict):
+        return None
+    if not isinstance(obj, dict) or not TYPES[kind][1](v):
+        raise Malformed(f"a forge answer is not of the shape it documents ({what} is not {TYPES[kind][0]})")
+    return v
 
 
 def answer(forge, path, what):
@@ -933,6 +993,10 @@ def verify(args, forge, kind, number):
     pr = forge.get_or_none(f"/pulls/{number}")
     if pr is None:
         raise UsageError(f"pull request {number} was not found (or the token cannot see it)")
+    if kind != "gitlab":  # GitLab's adapter reads its merge request's fields itself
+        typed(pr, "state", "text", "the pull request's state")
+        if typed(pr, "merged_by", "object", "the pull request's merged_by", optional=True) is not None:
+            typed(pr["merged_by"], "id", "integer", "the pull request's merged_by.id")
     head = (pr.get("head") or {}).get("sha", "").lower()
     merged = pr.get("merged")
     if not isinstance(merged, bool):
@@ -943,7 +1007,7 @@ def verify(args, forge, kind, number):
 
     # 1. reviewed head
     items = comment_items(forge, number)
-    head_commit = (forge.get_or_none(f"/git/commits/{head}") if head else None) or {}
+    head_commit = read_commit((forge.get_or_none(f"/git/commits/{head}") if head else None) or {}, kind, whole=False)
     head_url = head_commit.get("html_url") or ""
     heads, short_at_head = head_abbreviations(args, forge, number, head)
     ready, reviews, ignored = check_reviews(items, head, merged_at, args.reviews, args.verdict,
@@ -953,8 +1017,10 @@ def verify(args, forge, kind, number):
     waiting = sum(r["status"] == "pending" for r in reviews)  # could still turn READY on a retry
     status = ("passed" if ready >= args.required_reviews else "pending" if ready + waiting >= args.required_reviews
               else "failed" if unsatisfiable else "pending" if not merged and pr.get("state") == "open" else "failed")
-    reasons = unreadable_reasons(items, kind, by_association(args, kind))
-    status = reviews_after_unreadable(status, ready, args.required_reviews, reasons, unsatisfiable)
+    association = by_association(args, kind)
+    reasons = unreadable_reasons(items, kind, association)
+    status = reviews_after_unreadable(status, ready, args.required_reviews, reasons, unsatisfiable,
+                                      spare_unreadable(items, kind, association))
     unreadable = reasons[0] if reasons and status == "pending" else None
     reviewed_heads = sorted({head if r["at_final_head"] else r["sha"] for r in reviews if r["status"] == "ready"})
     checks.append({"name": "reviewed_head", "status": status, "head_sha": head, "head_url": head_url,
@@ -1002,9 +1068,9 @@ def verify(args, forge, kind, number):
         return checks, pr_url, head_url, None, [], None
 
     # 3. merged content = reviewed content: equal trees, or else an equal patch identity
-    merge_commit = forge.get_or_none(f"/git/commits/{merge_sha}") or {}
+    merge_commit = read_commit(forge.get_or_none(f"/git/commits/{merge_sha}") or {}, kind)
     merge_url = merge_commit.get("html_url") or ""
-    t_head, t_merge = tree_of(head_commit), tree_of(merge_commit)
+    t_head, t_merge = tree_of(head_commit, kind), tree_of(merge_commit, kind)
     same = {"name": "tree_equality", "head_sha": head, "head_tree": t_head, "merge_commit_sha": merge_sha,
             "merge_commit_url": merge_url, "merge_tree": t_merge}
     if kind == "gitlab":
@@ -1176,7 +1242,7 @@ def merged_matches(kind, forge, number, reviewed, head, same_tree, merge_sha, me
     if base is False:
         return {**result, "status": "failed",
                 "detail": "the trees differ, and the forge does not say which base the fast-forward started from"}
-    parent = base or ((merge_commit.get("parents") or [{}])[0] or {}).get("sha")
+    parent = base or next(iter(parents_of(merge_commit) if merge_commit else []), None)
     if not head or not parent:
         return {**result, "status": "failed",
                 "detail": "the trees differ, and the merge commit has no parent to compare its change against"}
@@ -1271,18 +1337,18 @@ def rebase_base(forge, number, head, merge_commit):
     commits, sha = [], head
     while sha in by_sha and len(commits) < len(listed):
         commits.append(by_sha[sha])
-        sha = (((by_sha[sha].get("parents") or [{}])[0] or {}).get("sha") or "").lower()
+        sha = next(iter(parents_of(by_sha[sha])), "")
     if len(commits) != len(listed):
         return None, 0
     commit = merge_commit
     for i, pr_commit in enumerate(commits):
-        parents = commit.get("parents") or []
+        if not commit:
+            return None, 0
+        parents = parents_of(commit)
         message = message_of(commit)
         if len(parents) != 1 or not message or message != message_of(pr_commit):
             return None, 0
-        sha = ((parents[0] or {}).get("sha") or "").lower()
-        if not sha:
-            return None, 0
+        sha = parents[0]
         if i == len(commits) - 1:
             return sha, len(commits)
         commit = forge.get_or_none(f"/git/commits/{sha}") or {}
@@ -1290,8 +1356,33 @@ def rebase_base(forge, number, head, merge_commit):
 
 
 def message_of(commit):
-    """A commit's message: top level on GitHub's git/commits, under "commit" elsewhere."""
-    return (commit.get("message") or (commit.get("commit") or {}).get("message") or "").strip()
+    """A commit's message: top level on GitHub's git/commits, under "commit" elsewhere. Optional
+    text: absent or null reads as no message (real answers without it are in the fixtures), and a
+    value of another type is Malformed."""
+    message = typed(commit, "message", "string", "a commit's message", optional=True)
+    if not message and commit.get("commit") is not None:
+        message = typed(typed(commit, "commit", "object", "a commit's commit"), "message", "string",
+                        "a commit's message", optional=True)
+    return (message or "").strip()
+
+
+def parents_of(commit):
+    """A commit's parent SHAs, lower-cased: a list of objects, each with a full SHA. Absent or null
+    is a commit without a parent, which the content check fails."""
+    return [typed(p, "sha", "sha", "a commit's parent sha").lower()
+            for p in typed(commit, "parents", "list", "a commit's parents", optional=True) or []]
+
+
+def read_commit(commit, kind, whole=True):
+    """COMMIT once its decision fields are of the types the forge documents (Malformed otherwise):
+    the tree (not on GitLab, whose commits carry none) and, WHOLE, the parents and the message. An empty COMMIT
+    (the forge does not know it) is left as it is."""
+    if commit:
+        tree_of(commit, kind)
+        if whole:
+            parents_of(commit)
+            message_of(commit)
+    return commit
 
 
 def patch_identity(diff):
@@ -1435,10 +1526,13 @@ def git_matches(repo, reviewed, head, parent, same_tree, result):
                       "re-review at the final head"}
 
 
-def tree_of(commit):
-    """The tree SHA: top level on GitHub's git/commits, under "commit" on Gitea's."""
-    tree = commit.get("tree") or (commit.get("commit") or {}).get("tree") or {}
-    return (tree.get("sha") or "").lower() or None
+def tree_of(commit, kind):
+    """The tree SHA: top level on GitHub's git/commits, under "commit" on Gitea's; None on GitLab,
+    whose commits carry no tree id, and for a commit the forge does not know (empty)."""
+    if kind == "gitlab" or not commit:
+        return None
+    holder = commit if kind == "github" else typed(commit, "commit", "object", "a Gitea commit's commit")
+    return typed(typed(holder, "tree", "object", "a commit's tree"), "sha", "sha", "a commit's tree sha").lower()
 
 
 def evidence_for(pr_url, head_url, merge_url, runs, repaired=None):
