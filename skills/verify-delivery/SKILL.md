@@ -99,7 +99,9 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    merged it are recorded. By default that account must be a person (a
    GitHub `User`, not a `Bot`). Gitea has no bot flag: its system accounts
    count as bots, and you name any other bot accounts with `--bot-account`.
-   On GitLab the account is the merge request's `merge_user`, and its type
+   On GitLab the account is the merge request's `merge_user` (or the
+   deprecated `merged_by` GitLab sends beside it; a merged request with
+   neither is malformed), and its type
    comes from the `bot` flag of its user record (a project or group access
    token's account is a bot). That flag needs a token; without it the type is
    `unknown`, which is not a person. GitLab's merged commit is the merge
@@ -159,9 +161,10 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    identity. A file it collapsed, found too large or sent without text, a
    change past its diff limits (`compare_timeout`), diff text in which it
    replaced bytes that are not UTF-8, and a path with a control character (a
-   newline included) or replaced bytes have none either, nor, before GitLab
-   18.4 (which first reports `too_large`), a renamed file sent without text:
-   the check fails.
+   newline included) or replaced bytes have none either. An empty diff is a
+   pure rename or mode change only where GitLab sends both `too_large` and
+   `collapsed` as `false`: before 18.4 (which first reports `too_large`) a
+   renamed file sent without text has no identity, and the check fails.
 
    A rebase merge of several commits reports its last rebased commit as the
    merge commit, so that commit's change alone never matches. When it does
@@ -354,7 +357,9 @@ One JSON document on stdout:
 - `error`: present when the run could not complete, with its `kind`
   (`usage`, `unavailable`, `not_found`, `malformed`, `evidence`).
   `malformed` means a forge answer was not of the shape the forge documents
-  (a field absent, null or of another type where a decision needs it): the
+  (a field absent, null or of another type where a decision needs it; null
+  counts only where GitLab, GitHub or Gitea document the field as nullable,
+  and absence only where some versions or tokens do not send it): the
   verdict is `pending` with exit 4, never `confirmed`. Check again later, and
   if it repeats, report it: the forge or a proxy in front of it answers
   something else.

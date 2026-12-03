@@ -195,7 +195,10 @@ GL_READS = {
     "commit": (r"/repository/commits/[0-9a-f]+$", [[], ["id"], ["web_url"], ["parent_ids"], ["parent_ids", "*"],
                                                    ["message"]]),
     "compare": (r"/repository/compare\?", [[], ["diffs"], ["diffs", "*"], ["diffs", "*", "diff"], ["diffs", "*", "new_path"],
-                                           ["diffs", "*", "old_path"], ["diffs", "*", "new_file"], ["compare_timeout"]]),
+                                           ["diffs", "*", "old_path"], ["diffs", "*", "new_file"],
+                                           ["diffs", "*", "renamed_file"], ["diffs", "*", "deleted_file"],
+                                           ["diffs", "*", "a_mode"], ["diffs", "*", "b_mode"],
+                                           ["diffs", "*", "too_large"], ["diffs", "*", "collapsed"], ["compare_timeout"]]),
     "pipelines": (r"/pipelines\?", [[], ["*"], ["*", "status"], ["*", "id"], ["*", "web_url"]]),
     "versions": (r"/versions", [[], ["*", "head_commit_sha"]]),
 }
@@ -216,6 +219,12 @@ def gl_run(name, mut):
     try:
         if name == "rename":
             renamed(t)
+        elif name == "merge_commit_any_ci":
+            # the merge commit request, with a green target-branch pipeline for every commit: a
+            # merged commit read from the wrong field then reaches a verdict
+            t.load("merge_commit")
+            green = json.dumps(t.fake.body("/pipelines")).encode()
+            t.fake.overrides = {"/pipelines": lambda req: tvd.Response(200, green)}
         else:
             t.load(name)
         opener = Mutator(t.fake, *mut) if mut else t.fake
@@ -286,7 +295,7 @@ def gate_run(cls, scenario, mut):
 # the list stays the list of what is left. Kinds: a = absent, n = null, w = wrong, and the values of
 # another type a reader could take for a number, false or empty: f = false, t = true, z = 0, s = "",
 # l = [], d = {}.
-ALL, AN, A = "anwftzsld", "an", "a"
+ALL, AN, A, N = "anwftzsld", "an", "a", "n"
 DISPLAY = "only shown in the report, never part of a decision"
 NOT_COUNTED = "formal reviews are listed as ignored and never counted"
 EMPTY_LIST = "an empty list is a valid answer; the CI is then read from the other listing of the same head, which is green"
@@ -297,13 +306,14 @@ NO_PARENT = ("optional: absent, null or an empty list is a commit without a pare
              "the parent is not needed")
 NO_MESSAGE = ("optional text: absent or null reads as no message, since recorded fixtures of real answers lack it; "
               "only the rebase walk reads it")
-NULLABLE_SHA = "nullable in GitLab's documentation: null is no such commit (a fast-forward has neither)"
-NO_BASE = ("nullable: without a recorded base a fast-forward is compared only when the reviewed head is the merged "
+NULLABLE_SHA = ("nullable in GitLab's documentation, the key always sent: null is no such commit (a fast-forward "
+                "has neither), and an absent key is malformed")
+NO_BASE = ("nullable, the key always sent: without a recorded base a fast-forward is compared only when the reviewed head is the merged "
            "head, as the skill documents")
-TOKEN_BOT = ("optional: GitLab gives the bot flag only to a token that may read it; without it the account type is "
+TOKEN_BOT = ("may be absent: GitLab gives the bot flag only to a token that may read it; without it the account type is "
              "unknown, which only --allow-bot-merge (this run) accepts")
-NEW_FILE = ("type not established for absent and null: GitLab's documentation shows the flag on every entry, and the "
-            "hand-built entries of the content tests omit it, so absent and null read as false as before")
+TIMEOUT = "GitLab sends compare_timeout only on some versions: absent reads as no timeout, and null or another type is refused"
+MERGED_BY = "GitLab's merged_by, which it sends beside merge_user, names the same account (one of the two must be sent)"
 ALLOWED = {
     ("vd-github", "comments", "*.html_url"): ("anwftzld", DISPLAY),
     ("vd-github", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
@@ -326,27 +336,31 @@ ALLOWED = {
     ("vd-gitea", "merge commit", "commit.message"): (AN, NO_MESSAGE),
     ("vd-gitea", "statuses", "statuses.*.context"): ("anwftzld", DISPLAY),
     ("vd-gitea", "statuses", "statuses.*.target_url"): ("anwftzld", DISPLAY),
-    ("vd-gitlab", "merge request", "squash_commit_sha"): (AN, NULLABLE_SHA),
-    ("vd-gitlab", "merge request", "diff_refs"): (AN, NO_BASE),
-    ("vd-gitlab", "merge request", "diff_refs.base_sha"): (AN, NO_BASE),
-    ("vd-gitlab", "merge request", "merge_user"): (AN, "GitLab's merged_by, which it sends beside merge_user, names the same account"),
+    ("vd-gitlab", "merge request", "squash_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab", "merge request", "diff_refs"): (N, NO_BASE),
+    ("vd-gitlab", "merge request", "diff_refs.base_sha"): (N, NO_BASE),
+    ("vd-gitlab", "merge request", "merge_user"): (AN, MERGED_BY),
     ("vd-gitlab", "user", "(whole answer)"): (A, TOKEN_BOT),
-    ("vd-gitlab", "user", "bot"): (AN, TOKEN_BOT),
+    ("vd-gitlab", "user", "bot"): (A, TOKEN_BOT),
     ("vd-gitlab", "notes", "*.id"): ("anwftsld", DISPLAY),
     ("vd-gitlab", "commit", "parent_ids"): (AN, NO_PARENT),
     ("vd-gitlab", "commit", "parent_ids.*"): (A, NO_PARENT),
     ("vd-gitlab", "commit", "message"): (AN, NO_MESSAGE),
-    ("vd-gitlab", "compare", "compare_timeout"): (AN, "GitLab sends compare_timeout only on some versions; absent or null reads as no timeout, another type is refused"),
+    ("vd-gitlab", "compare", "compare_timeout"): (A, TIMEOUT),
     ("vd-gitlab", "pipelines", "*.id"): ("anwftsld", DISPLAY),
     ("vd-gitlab", "pipelines", "*.web_url"): ("anwftzld", DISPLAY),
     ("vd-gitlab-rename", "compare", "diffs.*"): (A, "no diffs is a valid answer: a straight compare without them is equal trees, and the reviewed and merged changes are then both empty"),
-    ("vd-gitlab-rename", "compare", "diffs.*.new_file"): (AN, NEW_FILE),
-    ("vd-gitlab-rename", "compare", "compare_timeout"): (AN, "GitLab sends compare_timeout only on some versions; absent or null reads as no timeout, another type is refused"),
-    ("vd-gitlab-person", "merge request", "merge_commit_sha"): (AN, NULLABLE_SHA),
-    ("vd-gitlab-person", "merge request", "squash_commit_sha"): (AN, NULLABLE_SHA),
-    ("vd-gitlab-person", "merge request", "diff_refs"): (AN, NO_BASE),
-    ("vd-gitlab-person", "merge request", "diff_refs.base_sha"): (AN, NO_BASE),
-    ("vd-gitlab-person", "merge request", "merge_user"): (AN, "GitLab's merged_by, which it sends beside merge_user, names the same account"),
+    ("vd-gitlab-rename", "compare", "compare_timeout"): (A, TIMEOUT),
+    ("vd-gitlab-any-ci", "merge request", "merge_commit_sha"): (N, NULLABLE_SHA + "; null is the documented fast-forward"),
+    ("vd-gitlab-any-ci", "merge request", "squash_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-any-ci", "merge request", "diff_refs"): (N, NO_BASE),
+    ("vd-gitlab-any-ci", "merge request", "diff_refs.base_sha"): (N, NO_BASE),
+    ("vd-gitlab-any-ci", "merge request", "merge_user"): (AN, MERGED_BY),
+    ("vd-gitlab-person", "merge request", "merge_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-person", "merge request", "squash_commit_sha"): (N, NULLABLE_SHA),
+    ("vd-gitlab-person", "merge request", "diff_refs"): (N, NO_BASE),
+    ("vd-gitlab-person", "merge request", "diff_refs.base_sha"): (N, NO_BASE),
+    ("vd-gitlab-person", "merge request", "merge_user"): (AN, MERGED_BY),
     ("vd-gitlab-person", "notes", "*.id"): ("anwftsld", DISPLAY),
     ("vd-gitlab-person", "commit", "parent_ids"): (AN, NO_PARENT),
     ("vd-gitlab-person", "commit", "parent_ids.*"): (A, NO_PARENT),
@@ -418,6 +432,10 @@ class MalformedAnswers(unittest.TestCase):
     def test_verify_delivery_gitlab_rename(self):
         # a pure rename's diff is the empty string: null is not one (B3)
         sweep(self, "vd-gitlab-rename", lambda m: gl_run("rename", m), {"compare": GL_READS["compare"]})
+
+    def test_verify_delivery_gitlab_any_ci(self):
+        # every commit has green CI: the merged commit must come from the merge commit field
+        sweep(self, "vd-gitlab-any-ci", lambda m: gl_run("merge_commit_any_ci", m), {"merge request": GL_READS["merge request"]})
 
     def test_verify_delivery_gitlab_person_merge(self):
         # without --allow-bot-merge: the merging account's type decides

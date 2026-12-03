@@ -38,6 +38,14 @@ content fixes inside existing skills. The current version is in `VERSION`.
   only where the comment's text matches a review trusted by the association,
   and an unreadable comment already counted READY is not counted again as a
   review it could supply.
+- verify-delivery: a GitLab field is null only where GitLab documents it as
+  nullable, and absent only where some versions or tokens do not send it. A
+  merge request without its `merge_commit_sha` key is malformed, never a
+  fast-forward; a merged one with neither `merge_user` nor `merged_by` is
+  malformed. An empty diff is a pure rename or mode change only beside
+  `too_large` and `collapsed` both `false`, and a file mode must be octal
+  text. forge-gates: SKILL.md says that `request-review` refuses (exit 3)
+  every answer not of the documented shape.
 
 ## [1.50.0] - 2026-12-03
 

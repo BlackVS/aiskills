@@ -247,10 +247,12 @@ def next_link(header):
 def gitlab_merged(mr):
     """(merged commit, how) of a merged merge request: the merge commit, else the squash commit (a
     fast-forward squash), else the head itself (a fast-forward merge, also when GitLab reports the
-    head as the merge commit). Check 2 and --ci-repaired-by read it this one way. Each SHA is null
-    or a full SHA: another value is Malformed, never read as "no merge commit"."""
+    head as the merge commit). Check 2 and --ci-repaired-by read it this one way. Each SHA is sent
+    always, null or a full SHA: an absent key or another value is Malformed, never read as "no
+    merge commit"."""
+    typed(mr, "sha", "sha", "a GitLab merge request's sha")
     for f in ("merge_commit_sha", "squash_commit_sha"):
-        typed(mr, f, "sha", f"a GitLab merge request's {f}", optional=True)
+        typed(mr, f, "sha", f"a GitLab merge request's {f}", nullable=True)
     if mr.get("merge_commit_sha") and mr["merge_commit_sha"] != mr.get("sha"):
         return mr["merge_commit_sha"], "squash and merge commit" if mr.get("squash_commit_sha") else "merge commit"
     if mr.get("squash_commit_sha"):
@@ -282,9 +284,9 @@ class GitLabForge(Forge):
         if m:
             c = super().get(f"/repository/commits/{m.group(1)}")
             web_url = c.get("web_url")  # an answer that is not an object raises here, and its reader names it
-            parents = typed(c, "parent_ids", "list", "a GitLab commit's parent_ids", optional=True) or []
+            parents = typed(c, "parent_ids", "list", "a GitLab commit's parent_ids", nullable=True, absent=True) or []
             return {"sha": typed(c, "id", "sha", "a GitLab commit's id"), "html_url": web_url,
-                    "message": typed(c, "message", "string", "a GitLab commit's message", optional=True),
+                    "message": typed(c, "message", "string", "a GitLab commit's message", nullable=True, absent=True),
                     "parents": [{"sha": typed({"sha": p}, "sha", "sha", "a GitLab commit's parent id")} for p in parents]}
         raise NotFound(path)  # nothing else is read on GitLab
 
@@ -293,10 +295,15 @@ class GitLabForge(Forge):
         # the fields a decision reads, each of the type GitLab documents (nullable where it says so)
         typed(mr, "state", "text", "a GitLab merge request's state")
         typed(mr, "target_branch", "text", "a GitLab merge request's target_branch")
-        typed(typed(mr, "diff_refs", "object", "a GitLab merge request's diff_refs", optional=True) or {},
-              "base_sha", "sha", "a GitLab merge request's diff_refs.base_sha", optional=True)
+        refs = typed(mr, "diff_refs", "object", "a GitLab merge request's diff_refs", nullable=True)
+        if refs is not None:
+            typed(refs, "base_sha", "sha", "a GitLab merge request's diff_refs.base_sha", nullable=True)
+        # merge_user came beside the deprecated merged_by: either may be absent, never both on a merge
+        if mr["state"] == "merged" and not ("merge_user" in mr or "merged_by" in mr):
+            raise Malformed("a forge answer is not of the shape it documents "
+                            "(a merged GitLab merge request has neither merge_user nor merged_by)")
         for f in ("merge_user", "merged_by"):
-            if typed(mr, f, "object", f"a GitLab merge request's {f}", optional=True) is not None:
+            if typed(mr, f, "object", f"a GitLab merge request's {f}", nullable=True, absent=True) is not None:
                 typed(mr[f], "id", "integer", f"a GitLab merge request's {f}.id")
         state = {"opened": "open", "locked": "open"}.get(mr.get("state"), mr.get("state"))
         merged = mr.get("state") == "merged"
@@ -327,7 +334,7 @@ class GitLabForge(Forge):
         except NotFound:
             return {}
         typed({"user": record}, "user", "object", "a GitLab user record")
-        typed(record, "bot", "boolean", "a GitLab user record's bot flag", optional=True)
+        typed(record, "bot", "boolean", "a GitLab user record's bot flag", absent=True)
         return record
 
     def pages(self, path, key=None, strict=False):
@@ -372,7 +379,7 @@ class GitLabForge(Forge):
 
     def compare(self, a, b, straight=False):
         data = super().get(f"/repository/compare?from={a}&to={b}" + ("&straight=true" if straight else "&unidiff=true"))
-        if typed(data, "compare_timeout", "boolean", "a GitLab compare's compare_timeout", optional=True):
+        if typed(data, "compare_timeout", "boolean", "a GitLab compare's compare_timeout", absent=True):
             # despite its name, GitLab sets it when the diff overflows its limits: lasting, not a timeout
             raise ValueError("the change is past GitLab's diff limits, so GitLab does not return it in full")
         diffs = data.get("diffs")
@@ -431,8 +438,12 @@ def gitlab_diff(diffs):
     for d in diffs:
         old = typed(d, "old_path", "text", "a GitLab diff's old_path")
         new = typed(d, "new_path", "text", "a GitLab diff's new_path")
-        for flag in ("new_file", "renamed_file", "deleted_file"):  # absent or null: not that kind of change
-            typed(d, flag, "boolean", f"a GitLab diff's {flag}", optional=True)
+        for flag in ("new_file", "renamed_file", "deleted_file"):
+            typed(d, flag, "boolean", f"a GitLab diff's {flag}")
+        for mode in ("a_mode", "b_mode"):
+            typed(d, mode, "mode", f"a GitLab diff's {mode}")
+        for flag in ("too_large", "collapsed"):  # sent only by some versions
+            typed(d, flag, "boolean", f"a GitLab diff's {flag}", absent=True)
         if any(ord(c) < 0x20 or c in "\x7f\ufffd" for c in old + new):
             # a path over two lines could pass for a header line, and replaced bytes could make two
             # files one: such a path is not rebuilt at all
@@ -448,10 +459,11 @@ def gitlab_diff(diffs):
             lines += [f"rename from {git_path('', old)}", f"rename to {git_path('', new)}"]
         # a string, empty for a pure rename or mode change: null is not an empty diff
         text = typed(d, "diff", "string", f"GitLab's diff of {new}")
-        # an empty diff is a pure rename or mode change only where GitLab says the file was not too
-        # large: before 18.4 it sends no too_large key, and a large renamed file looks the same
-        pure = "too_large" in d and (d.get("renamed_file") or (d.get("a_mode") != d.get("b_mode")
-                                                              and not (d.get("new_file") or d.get("deleted_file"))))
+        # an empty diff is a pure rename or mode change only where GitLab says the file was neither
+        # too large nor collapsed: before 18.4 it sends no too_large key, and a large renamed file
+        # looks the same
+        pure = d.get("too_large") is False and d.get("collapsed") is False and (
+            d["renamed_file"] or (d["a_mode"] != d["b_mode"] and not (d["new_file"] or d["deleted_file"])))
         if "\n@@" in "\n" + text:
             # GitLab's own ---/+++ lines are dropped: the headers above stand for them
             text = text[("\n" + text).index("\n@@"):]
@@ -798,18 +810,20 @@ TYPES = {
     "integer": ("an integer", lambda v: integer(v) is not None),
     "boolean": ("a boolean", lambda v: isinstance(v, bool)),
     "sha": ("a full SHA", lambda v: isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{40}", v) is not None),
+    "mode": ("a file mode in octal digits", lambda v: isinstance(v, str) and re.fullmatch(r"[0-7]{1,6}", v) is not None),
     "list": ("a list", lambda v: isinstance(v, list)),
     "object": ("an object", lambda v: isinstance(v, dict)),
 }
 
 
-def typed(obj, key, kind, what, optional=False):
-    """OBJ[KEY] when it is of type KIND (see TYPES), else Malformed naming WHAT. OPTIONAL, for a field
-    the forge documents as nullable or as sent only by some versions: absent or null is valid and
-    gives None. OBJ itself must be an object."""
-    v = obj.get(key) if isinstance(obj, dict) else None
-    if optional and v is None and isinstance(obj, dict):
+def typed(obj, key, kind, what, nullable=False, absent=False):
+    """OBJ[KEY] when it is of type KIND (see TYPES), else Malformed naming WHAT. Two presence rules,
+    each from the forge's documentation: NULLABLE, the key is always sent and null is valid; ABSENT,
+    the key is sent only by some versions or to some tokens. Either one valid case gives None, and
+    anything else is Malformed. OBJ itself must be an object."""
+    if isinstance(obj, dict) and (key not in obj and absent or key in obj and obj[key] is None and nullable):
         return None
+    v = obj.get(key) if isinstance(obj, dict) else None
     if not isinstance(obj, dict) or not TYPES[kind][1](v):
         raise Malformed(f"a forge answer is not of the shape it documents ({what} is not {TYPES[kind][0]})")
     return v
@@ -995,7 +1009,7 @@ def verify(args, forge, kind, number):
         raise UsageError(f"pull request {number} was not found (or the token cannot see it)")
     if kind != "gitlab":  # GitLab's adapter reads its merge request's fields itself
         typed(pr, "state", "text", "the pull request's state")
-        if typed(pr, "merged_by", "object", "the pull request's merged_by", optional=True) is not None:
+        if typed(pr, "merged_by", "object", "the pull request's merged_by", nullable=True) is not None:
             typed(pr["merged_by"], "id", "integer", "the pull request's merged_by.id")
     head = (pr.get("head") or {}).get("sha", "").lower()
     merged = pr.get("merged")
@@ -1359,10 +1373,10 @@ def message_of(commit):
     """A commit's message: top level on GitHub's git/commits, under "commit" elsewhere. Optional
     text: absent or null reads as no message (real answers without it are in the fixtures), and a
     value of another type is Malformed."""
-    message = typed(commit, "message", "string", "a commit's message", optional=True)
+    message = typed(commit, "message", "string", "a commit's message", nullable=True, absent=True)
     if not message and commit.get("commit") is not None:
         message = typed(typed(commit, "commit", "object", "a commit's commit"), "message", "string",
-                        "a commit's message", optional=True)
+                        "a commit's message", nullable=True, absent=True)
     return (message or "").strip()
 
 
@@ -1370,7 +1384,7 @@ def parents_of(commit):
     """A commit's parent SHAs, lower-cased: a list of objects, each with a full SHA. Absent or null
     is a commit without a parent, which the content check fails."""
     return [typed(p, "sha", "sha", "a commit's parent sha").lower()
-            for p in typed(commit, "parents", "list", "a commit's parents", optional=True) or []]
+            for p in typed(commit, "parents", "list", "a commit's parents", nullable=True, absent=True) or []]
 
 
 def read_commit(commit, kind, whole=True):

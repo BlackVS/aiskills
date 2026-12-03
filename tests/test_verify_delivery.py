@@ -1779,6 +1779,63 @@ class GitLab(unittest.TestCase):
             with self.subTest(diff=value), self.assertRaises(vd.Malformed):
                 vd.gitlab_diff([dict(rename, diff=value)])
 
+    def test_an_absent_merge_commit_sha_is_not_a_fast_forward(self):
+        # GitLab always sends both SHAs, null for none: an absent key is malformed even where every
+        # commit has green CI, so the head is never verified against itself. Null stays a fast-forward.
+        self.load("merge_commit")
+        green = json.dumps(self.fake.body("/pipelines")).encode()
+        self.fake.overrides = {"/pipelines": lambda req: Response(200, green)}
+        del self.mr["merge_commit_sha"]
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("merge_commit_sha is not a full SHA", json.dumps(doc))
+        self.load("fast_forward")
+        self.assertIsNone(self.mr["merge_commit_sha"])
+        code, doc = self.run_vd()
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"), json.dumps(doc, indent=1))
+
+    def test_an_empty_diff_is_complete_only_with_both_size_flags_false(self):
+        # B2: a pure rename's empty diff is the whole change only where GitLab says, with the booleans
+        # false, that it neither found the file too large nor collapsed it. Beside an empty diff, either
+        # flag absent, null or of another type leaves the file without an identity.
+        self.load("merge_commit")
+        reviewed, _ = [x["body"] for p, x in self.fake.answers.items() if "unidiff=true" in p]
+        rename = dict(reviewed["diffs"][1], renamed_file=True, new_path="moved.py", diff="", too_large=False, collapsed=False)
+        self.assertIn(b"rename from", vd.gitlab_diff([rename]))
+        for flag in ("too_large", "collapsed"):
+            for value in ("absent", None, 0, "", [], {}, True):
+                broken = {k: v for k, v in rename.items() if k != flag} if value == "absent" else dict(rename, **{flag: value})
+                with self.subTest(flag=flag, value=value), self.assertRaises((ValueError, vd.Malformed)):
+                    vd.gitlab_diff([broken])
+        # beside a diff with hunks an older server's missing collapsed is fine
+        edit = {k: v for k, v in reviewed["diffs"][0].items() if k != "collapsed"}
+        self.assertTrue(vd.gitlab_diff([edit]))
+
+    def test_a_file_mode_is_octal_text(self):
+        # B3: the mode builds the header the identity hashes, so 100644 and "100644" must not read alike
+        self.load("merge_commit")
+        reviewed, _ = [x["body"] for p, x in self.fake.answers.items() if "unidiff=true" in p]
+        added = next(d for d in reviewed["diffs"] if d["new_file"])
+        self.assertIn(b"new file mode 100644", vd.gitlab_diff([added]))
+        for field in ("a_mode", "b_mode"):
+            for value in (100644, None, True, "", "10064x", []):
+                with self.subTest(field=field, value=value), self.assertRaises(vd.Malformed):
+                    vd.gitlab_diff([dict(added, **{field: value})])
+            with self.subTest(field=field, value="absent"), self.assertRaises(vd.Malformed):
+                vd.gitlab_diff([{k: v for k, v in added.items() if k != field}])
+
+    def test_a_merged_request_names_its_merger_in_one_of_two_fields(self):
+        # merge_user came beside the deprecated merged_by, so either may be absent; both absent on a
+        # merged request is malformed, never "no merger"
+        self.load("merge_commit")
+        del self.mr["merged_by"]
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"), json.dumps(doc, indent=1))
+        del self.mr["merge_user"]
+        code, doc = self.run_vd("--allow-bot-merge")
+        self.assertEqual((code, doc["verdict"]), (4, "pending"), json.dumps(doc, indent=1))
+        self.assertIn("neither merge_user nor merged_by", json.dumps(doc))
+
     def test_without_a_bot_flag_the_merger_is_not_taken_for_a_person(self):
         # the flag is on the user record only, and it needs a token: without it, the account is unknown
         self.load("fast_forward")
@@ -1850,7 +1907,9 @@ class GitLab(unittest.TestCase):
         note = self.fake.body("/merge_requests/3/notes")[0]
         note["body"] = note["body"].replace(head, earlier)
         change = {"compare_timeout": False, "diffs": [{"old_path": "README.md", "new_path": "README.md", "a_mode": "100644",
-                                                       "b_mode": "100644", "diff": "@@ -1 +1 @@\n-a\n+b\n", "too_large": False}]}
+                                                       "b_mode": "100644", "diff": "@@ -1 +1 @@\n-a\n+b\n", "too_large": False,
+                                                       "new_file": False, "renamed_file": False, "deleted_file": False,
+                                                       "collapsed": False}]}
         self.fake.overrides = {"/repository/compare": lambda req: Response(200, json.dumps(change).encode())}
         return head, earlier
 
@@ -2016,7 +2075,9 @@ class GitLab(unittest.TestCase):
         compare of the head and the merge commit lists a change, so the trees differ."""
         self.load("merge_commit")
         straight = next(x for p, x in self.fake.answers.items() if "straight=true" in p)
-        straight["body"]["diffs"] = [{"old_path": "other.txt", "new_path": "other.txt", "diff": "@@ -1 +1 @@\n-a\n+b\n"}]
+        straight["body"]["diffs"] = [{"old_path": "other.txt", "new_path": "other.txt", "a_mode": "100644", "b_mode": "100644",
+                                      "new_file": False, "renamed_file": False, "deleted_file": False,
+                                      "too_large": False, "collapsed": False, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]
         return [x["body"] for p, x in self.fake.answers.items() if "unidiff=true" in p]
 
     def test_the_patch_identity_carries_a_review_over_a_moved_base(self):
@@ -2080,7 +2141,8 @@ class GitLab(unittest.TestCase):
                 vd.gitlab_diff([broken])
         # deleting a file and emptying it differ only in the mode line
         hunk = "@@ -1 +0,0 @@\n-a\n"
-        common = {"old_path": "f", "new_path": "f", "a_mode": "100644", "diff": hunk, "too_large": False}
+        common = {"old_path": "f", "new_path": "f", "a_mode": "100644", "diff": hunk, "too_large": False,
+                  "new_file": False, "renamed_file": False, "deleted_file": False, "collapsed": False}
         deleted = vd.gitlab_diff([dict(common, b_mode="0", deleted_file=True)])
         emptied = vd.gitlab_diff([dict(common, b_mode="100644")])
         self.assertIn(b"deleted file mode 100644", deleted)
@@ -2093,6 +2155,8 @@ class GitLab(unittest.TestCase):
         # holding "\n@@". Such a path, or one with replaced bytes, has no identity at all.
         def entry(path):
             return {"old_path": path, "new_path": path, "a_mode": "100644", "b_mode": "100644",
+                    "new_file": False, "renamed_file": False, "deleted_file": False,
+                    "too_large": False, "collapsed": False,
                     "diff": f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"}
         binary = dict(entry("x\n@@ y"), diff="Binary files a/x\n@@ y and b/x\n@@ y differ\n")
         headers_only = dict(entry("x"), diff="--- a/x\n+++ b/x\n", too_large=False)  # text, but no hunk
