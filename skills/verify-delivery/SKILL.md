@@ -217,7 +217,7 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    failure word the forge documents is one: GitHub's `failure`, `cancelled`, `timed_out`,
    `action_required`, `stale` and `startup_failure`, Gitea's `error`, `failure` and `warning`, and
    GitLab's `failed`, `canceled` and `skipped`. Any other value, a word the forge does not document or
-   one that cannot be read, is pending, so `--ci-repaired-by` never repairs it. A failing check you
+   one that cannot be read, is pending, and `--ci-repaired-by` never repairs it. A failing check you
    list with `--known-flaky` is reported separately as `failed: known flaky`,
    and the delivery is still **not confirmed**.
 
@@ -227,6 +227,11 @@ All four must pass for the verdict `confirmed` (check 4 may instead be `repaired
    `--ci-repaired-by SHA` (the full SHA; it is never inferred). The check is
    then `repaired`, and the verdict `confirmed_after_repair`, only when each
    of these holds, each answered by the forge itself:
+   - every run on the merge commit finished with a word its forge documents,
+     a pass or a failure: one still running, or with a state the forge does
+     not document or that cannot be read, refuses the repair, naming the
+     run, and check 4 keeps the result it has without the flag (`failed`
+     beside a failure);
    - the commit descends from the merge commit: GitHub's compare status is
      `ahead`, Gitea's compare counts no commit of the merge commit missing
      from it (on a Gitea whose compare API takes commit SHAs), or GitLab's

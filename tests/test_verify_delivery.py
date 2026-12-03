@@ -349,6 +349,39 @@ class Verify:
         self.assertIn("a formal pull-request review, not a comment", formal["reason"])
         self.assertNotIn("evidence", doc)
 
+    def test_a_formal_reviews_time_decides_nothing(self):
+        """The formal review's submitted_at is read only by the review selection's order, and a formal review
+        goes to the ignored list whatever its place: a time that is not one (none, no offset, text after
+        it) ends exactly as a valid time does, both where the head's only READY review is a formal one and
+        where a newer RETURN is a formal one beside READY comments."""
+        if self.forge != "github":
+            self.skipTest("only GitHub's formal reviews are read")
+        external = next(c for c in self.comments() if c["body"].startswith("[example-bot") and HEAD in c["body"])
+
+        def outcome(baseline, submitted_at):
+            self.fake = FakeForge(self.forge)
+            body = external["body"]
+            if baseline == "only READY is formal":
+                self.drop_external_at_head()
+            else:
+                body = body.replace("READY_FOR_HUMAN_MERGE", "RETURN_TO_IMPLEMENTATION")
+            self.fake.data["reviews"] = [{"id": 99, "user": dict(external["user"]), "state": "COMMENTED", "body": body,
+                                          "submitted_at": submitted_at, "html_url": "https://example.org/review/99",
+                                          "author_association": "OWNER"}]
+            code, doc = self.run_vd()
+            reviewed = self.check(doc, "reviewed_head")
+            formal = [i["reason"] for i in reviewed["ignored"] if i["url"] == "https://example.org/review/99"]
+            return code, doc["verdict"], [c["status"] for c in doc["checks"]], reviewed["reviews"], formal
+
+        valid = "2026-09-27T13:10:00Z"  # after every comment, before the merge (13:30)
+        for baseline, expected in (("only READY is formal", (3, "not_confirmed")), ("a newer RETURN is formal", (0, "confirmed"))):
+            want = outcome(baseline, valid)
+            self.assertEqual(want[:2], expected)
+            self.assertEqual(len(want[4]), 1)
+            for stamp in ("2026-09-27T13:10:00", "2026-09-27T13:10:00Z:30", "2026-09-27T13:10:00+00:00:30", "unknown", None):
+                with self.subTest(baseline=baseline, submitted_at=stamp):
+                    self.assertEqual(outcome(baseline, stamp), want)
+
     def test_merger_and_bot_account_logins_ignore_case(self):
         # logins are case-insensitive on both forges, as --review-author already treats them
         code, _ = self.run_vd("--merger", "MAINTAINER")
@@ -1188,6 +1221,9 @@ class RepairCases:
                  # without its offset, is no such time (the external review's case)
                  "an unmerged pull request with a merge time that is no time": lambda p: p.update(merged=False, merged_at="unknown"),
                  "an unmerged pull request with a merge time without its offset": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00"),
+                 # text after the Z or after the offset is no time either (the seventh return's case)
+                 "an unmerged pull request with text after the merge time's Z": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00Z:30"),
+                 "an unmerged pull request with text after the merge time's offset": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00+00:00:30"),
                  "the delivered pull request itself": lambda p: p.update(number=42),
                  "another base branch": lambda p: p.update(base={"ref": "release"})}
         for name, edit in cases.items():
@@ -1218,6 +1254,41 @@ class RepairCases:
                 self.assertEqual((code, doc["verdict"], ci["status"], ci["repaired_by"]["status"]),
                                  (4, "pending", "pending", "not used"), json.dumps(doc, indent=1))
                 self.assertNotIn("evidence", doc)
+
+    def test_a_run_not_finished_or_unreadable_beside_a_failure_refuses_the_repair(self):
+        """The seventh return's case: two checks failed on the merge commit, and the later commit makes the first
+        succeed while the second did not run and succeed there. A repair is considered only when every run on the
+        merge commit finished with a documented word: one that has not, or cannot be read, refuses it, and
+        check 4 keeps its result (failed)."""
+        def second(edit_github, edit_gitea):
+            return lambda: self.fake.data["check_runs"]["check_runs"][1].update(edit_github) if self.forge == "github"                 else self.fake.data["status"]["statuses"][1].update(edit_gitea)
+        cases = {"an unreadable conclusion": second(dict(conclusion=None), dict(status=None)),
+                 "a state its forge does not document": second(dict(conclusion="unknown_state"), dict(status="unknown_state")),
+                 "a run still in progress": second(dict(status="in_progress", conclusion=None), dict(status="pending"))}
+        later = (lambda runs: runs[1].update(conclusion="skipped")) if self.forge == "github" else (lambda runs: runs.pop(1))
+        for name, spoil in cases.items():
+            with self.subTest(name):
+                self.fake = FakeForge(self.forge)
+                self.ci_fail(0)
+                self.ci_fail(1)
+                spoil()
+                self.repair(later_ci=later)
+                code, doc = self.run_vd("--ci-repaired-by", LATER)
+                self.assert_not_repaired(code, doc, "on the merge commit has not finished or reports a state its forge does not document")
+        with self.subTest("as served, the second failure is still refused"):
+            self.fake = FakeForge(self.forge)
+            self.ci_fail(0)
+            self.ci_fail(1)
+            self.repair(later_ci=later)
+            code, doc = self.run_vd("--ci-repaired-by", LATER)
+            self.assertEqual((code, self.check(doc, "post_merge_ci")["repaired_by"]["status"]), (3, "failed"))
+        with self.subTest("no documented failure, one run unreadable: pending, no repair"):
+            self.fake = FakeForge(self.forge)
+            second(dict(conclusion=None), dict(status=None))()
+            self.repair()
+            code, doc = self.run_vd("--ci-repaired-by", LATER)
+            ci = self.check(doc, "post_merge_ci")
+            self.assertEqual((code, ci["status"], ci["repaired_by"]["status"]), (4, "pending", "not used"), json.dumps(doc, indent=1))
 
     def test_a_failed_check_still_failing_or_absent_on_the_later_commit(self):
         def still(runs):
@@ -2415,6 +2486,32 @@ class GitLabRepair(unittest.TestCase):
         for name, (pipelines, words) in cases.items():
             with self.subTest(name):
                 self.assert_refused(words, pipelines=pipelines)
+
+
+class Times(unittest.TestCase):
+    """`when` reads a time only where it ends in Z or in an offset of hours and minutes, with nothing after it."""
+
+    def test_each_forges_real_forms_still_read(self):
+        utc = datetime.timezone.utc
+        cases = {"2026-09-28T10:00:00Z": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # GitHub
+                 "2026-09-28T12:00:00+02:00": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # Gitea
+                 "2026-09-28T07:00:00-03:00": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # Gitea, west of UTC
+                 "2026-09-28T10:00:00.000Z": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # GitLab
+                 "2026-09-28T10:00:00.000+00:00": datetime.datetime(2026, 9, 28, 10, tzinfo=utc),  # GitLab
+                 "2026-09-28T10:00:00.5Z": datetime.datetime(2026, 9, 28, 10, 0, 0, 500000, tzinfo=utc)}
+        for stamp, expected in cases.items():
+            with self.subTest(stamp):
+                t = vd.when(stamp)
+                self.assertEqual(t, expected)
+                self.assertIsNotNone(t.tzinfo)
+
+    def test_text_after_the_offset_or_no_offset_is_no_time(self):
+        for stamp in ("2026-09-28T10:00:00Z:30", "2026-09-28T10:00:00+00:00:30", "2026-09-28T10:00:00ZZ",
+                      "2026-09-28T10:00:00Z ", " 2026-09-28T10:00:00Z", "2026-09-28T10:00:00", "2026-09-28",
+                      "2026-09-28T10:00:00+0200", "2026-09-28T10:00:00.1234567Z", "٢026-09-28T10:00:00Z",
+                      "unknown", "", None, 1732445194):
+            with self.subTest(stamp=stamp):
+                self.assertIsNone(vd.when(stamp))
 
 
 class CredentialStore(unittest.TestCase):

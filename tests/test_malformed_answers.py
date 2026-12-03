@@ -39,12 +39,13 @@ TIME_KEYS = {"merged_at", "created_at", "updated_at", "submitted_at"}
 STATE_KEYS = {"state", "status", "conclusion"}
 
 
-def undocumented(key, v, offsetless=False):
+def undocumented(key, v, form="value"):
     if not isinstance(v, str):
         return MISSING
     if key in TIME_KEYS:
-        return "2026-09-28T10:00:00" if offsetless else "unknown"
-    if offsetless:
+        # beyond: the time as served with text after its offset ("Z:30" for a time in Z)
+        return {"value": "unknown", "offsetless": "2026-09-28T10:00:00", "beyond": v + ":30"}[form]
+    if form != "value":
         return MISSING
     if key in STATE_KEYS:
         return "unknown_state"
@@ -66,6 +67,8 @@ def apply(node, path, kind):
             targets = list(range(len(node)))
     elif isinstance(node, dict) and key in node:
         targets = [key]
+    elif isinstance(node, list) and key.isdigit() and int(key) < len(node):
+        targets = [int(key)]  # one element alone
     hit = False
     for k in targets:
         if rest:
@@ -89,8 +92,8 @@ def apply(node, path, kind):
             if not isinstance(v, str):
                 continue
             node[k] = v + "\ud800"
-        elif kind in ("value", "offsetless"):
-            new = undocumented(k, v, kind == "offsetless")
+        elif kind in ("value", "offsetless", "beyond"):
+            new = undocumented(k, v, kind)
             if new is MISSING:
                 continue
             node[k] = new
@@ -193,6 +196,11 @@ SCENARIOS = {
     # the pull request not merged yet: pending, and its state word decides
     "open": lambda t: t.fake.data["pull"].update(state="open", merged=False, merged_at=None, merged_by=None,
                                                  merge_commit_sha=None),
+    # two checks failed on the merge commit; on the later commit the first succeeds and the second did
+    # not run and succeed (GitHub: skipped; Gitea: absent). Refused as served: no mutation of one run alone
+    # may open the repair
+    "repair two failed": lambda t: (t.ci_fail(0), t.ci_fail(1), t.repair(later_ci=lambda runs: (
+        runs[1].update(conclusion="skipped") if t.forge == "github" else runs.pop(1)))),
     # GitHub only: the merge commit's check run queued
     "repair queued": lambda t: (t.fake.data["check_runs"]["check_runs"][0].update(status="queued", conclusion=None),
                                 t.repair()),
@@ -200,7 +208,8 @@ SCENARIOS = {
 # unpaired: a text with a lone UTF-16 surrogate appended, which JSON escapes and Python reads but no
 # UTF-8 text holds; served only where the field holds a text.
 # offsetless: a time without its offset, served only where a time is read.
-KINDS = ("absent", "null", "wrong", *TYPED, "unpaired", "value", "offsetless")
+# beyond: a time with text after its offset, served only where a time is read.
+KINDS = ("absent", "null", "wrong", *TYPED, "unpaired", "value", "offsetless", "beyond")
 
 
 def vd_run(cls, scenario, mut, extra=()):
@@ -237,6 +246,14 @@ REPAIR_READS = {
                                                        ["check_runs", "*", "name"], ["check_runs", "*", "html_url"]]),
     "later statuses": (rf"/commits/{L}/status", [[], ["statuses"], ["statuses", "*"], ["statuses", "*", "status"],
                                                  ["statuses", "*", "context"], ["statuses", "*", "target_url"]]),
+}
+
+# the merge commit's runs one at a time: a mutation of one run alone, its siblings as served
+ONE_RUN_READS = {
+    "one check run": (rf"/commits/{M}/check-runs", [["check_runs", i, *f] for i in ("0", "1")
+                                                     for f in ([], ["status"], ["conclusion"], ["name"])]),
+    "one status": (rf"/commits/{M}/status", [["statuses", i, *f] for i in ("0", "1")
+                                             for f in ([], ["status"], ["context"])]),
 }
 
 GL_READS = {
@@ -411,7 +428,8 @@ def gate_run(cls, scenario, mut):
 # the list stays the list of what is left. Kinds: a = absent, n = null, w = wrong, and the values of
 # another type a reader could take for a number, false or empty: f = false, t = true, z = 0, s = "",
 # l = [], d = {}; u = a text with an unpaired surrogate; v = the right type but a value the forge does not
-# document (a text that is not a time, a state word no forge has); and o = a time without its offset.
+# document (a text that is not a time, a state word no forge has); o = a time without its offset; and
+# b = a time with text after its offset.
 ALL, AN, A, N = "anwftzsld", "an", "a", "n"
 DISPLAY = "only shown in the report, never part of a decision"
 NOT_COUNTED = "formal reviews are listed as ignored and never counted"
@@ -434,6 +452,9 @@ OPTIONAL_FLAG = ("sent only by some versions: absent reads as not set, and the d
 LATER_PULL_GITEA = ("Gitea's pull request of a commit is merged by its merged flag, whose mutations do not pass; "
                     "this field is not read")
 GITEA_DESCENT = "Gitea's descent is decided by total_commits, whose mutations do not pass; the commits list is not read"
+FORMAL_TIME = ("formal reviews are never counted; their submitted_at is read only to order the review selection, "
+               "where a formal review goes to the ignored list wherever it falls "
+               "(test_a_formal_reviews_time_decides_nothing)")
 MERGED_STATE = ("a merged pull request is decided by its merged flag; for one not merged, an undocumented state word "
                 "reads as failed, never open (the vd-github-open and vd-gitea-open runs, where it ends in exit 3)")
 LATER_PULL_GITHUB_TIME = ("GitHub's pull request of a commit is merged only by merged_at read as a time with its offset, "
@@ -445,7 +466,7 @@ ALLOWED = {
     ("vd-github", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
     ("vd-github", "formal reviews", "*"): (A, NOT_COUNTED),
     ("vd-github", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
-    ("vd-github", "formal reviews", "*.submitted_at"): ("anwftzlduv", NOT_COUNTED),
+    ("vd-github", "formal reviews", "*.submitted_at"): ("anwftzlduvob", FORMAL_TIME),
     ("vd-github", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
     ("vd-github", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
     ("vd-github", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
@@ -577,7 +598,7 @@ ALLOWED = {
     ("vd-github-older-head", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
     ("vd-github-older-head", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
     ("vd-github-older-head", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
-    ("vd-github-older-head", "formal reviews", "*.submitted_at"): ("anwftzlduv", NOT_COUNTED),
+    ("vd-github-older-head", "formal reviews", "*.submitted_at"): ("anwftzlduvob", FORMAL_TIME),
     ("vd-github-older-head", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
     ("vd-github-older-head", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
     ("vd-github-rebase", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
@@ -588,7 +609,7 @@ ALLOWED = {
     ("vd-github-rebase", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
     ("vd-github-rebase", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
     ("vd-github-rebase", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
-    ("vd-github-rebase", "formal reviews", "*.submitted_at"): ("anwftzlduv", NOT_COUNTED),
+    ("vd-github-rebase", "formal reviews", "*.submitted_at"): ("anwftzlduvob", FORMAL_TIME),
     ("vd-github-rebase", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
     ("vd-github-rebase", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
     ("vd-github-repair", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
@@ -598,7 +619,7 @@ ALLOWED = {
     ("vd-github-repair", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
     ("vd-github-repair", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
     ("vd-github-repair", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
-    ("vd-github-repair", "formal reviews", "*.submitted_at"): ("anwftzlduv", NOT_COUNTED),
+    ("vd-github-repair", "formal reviews", "*.submitted_at"): ("anwftzlduvob", FORMAL_TIME),
     ("vd-github-repair", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
     ("vd-github-repair", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
     ("vd-github-repair", "merge commit", "parents"): (AN, NO_PARENT),
@@ -649,7 +670,7 @@ ALLOWED = {
     ("vd-gitlab-squash", "user", "bot"): (A, TOKEN_BOT),
     ("vd-gitlab-abbreviated", "mr commits", "(whole answer)"): (A, "an empty commits list the forge sent is a valid answer: no commit shares the abbreviation"),
     ("vd-gitea-repair", "later pull", "state"): ("anwftzlduv", LATER_PULL_GITEA),
-    ("vd-gitea-repair", "later pull", "merged_at"): ("anwftzlduvo", LATER_PULL_GITEA),
+    ("vd-gitea-repair", "later pull", "merged_at"): ("anwftzlduvob", LATER_PULL_GITEA),
     ("vd-gitea-repair", "ancestry", "commits"): ("anwftzsd", GITEA_DESCENT),
     ("vd-gitea", "pull", "state"): ("v", MERGED_STATE),
     ("vd-gitea-older-head", "pull", "state"): ("v", MERGED_STATE),
@@ -783,6 +804,14 @@ class MalformedAnswers(unittest.TestCase):
                       lambda m, cls=cls: vd_run(cls, "repair", m, ("--ci-repaired-by", tvd.LATER)),
                       {**VD_READS, **REPAIR_READS})
         sweep(self, "vd-gitlab-repair", lambda m: gl_run("repair", m), {**GL_READS, **GL_REPAIR_READS})
+
+    def test_verify_delivery_ci_repaired_by_two_failed_checks(self):
+        # two checks failed on the merge commit and the later commit does not make both succeed: refused.
+        # A mutation of one of them alone must not open the repair on the other's failure
+        for name, cls in (("github", tvd.GitHub), ("gitea", tvd.Gitea)):
+            with self.subTest(forge=name):
+                sweep(self, f"vd-{name}-repair-two", lambda m, cls=cls: vd_run(cls, "repair two failed", m, ("--ci-repaired-by", tvd.LATER)),
+                      {**VD_READS, **REPAIR_READS, **ONE_RUN_READS})
 
     def test_verify_delivery_ci_repaired_by_from_an_unfinished_run(self):
         # the merge commit's CI has not finished: the delivery is pending, and no mutation of one answer may

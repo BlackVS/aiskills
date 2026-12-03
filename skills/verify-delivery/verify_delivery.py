@@ -536,13 +536,25 @@ def parse_ref(ref, number, forge, api_base):
 
 # ---------------------------------------------------------------- the checks
 
+# A time the forges write: a date and a time, optional fractional seconds, and then Z or an offset of
+# hours and minutes, with nothing after it (GitHub "2026-09-28T10:00:00Z", Gitea "...T12:00:00+02:00",
+# GitLab "...T10:00:00.000Z" or "...T10:00:00.000+00:00").
+STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})", re.ASCII)
+
+
 def when(stamp):
-    """An API timestamp as an aware datetime (GitHub writes Z, Gitea an offset); None if absent or
-    not a timestamp."""
-    if not stamp or not isinstance(stamp, str):
+    """An API timestamp as an aware datetime; None if absent or not a time of the STAMP form: a Z or
+    an offset with text after it, or a time without either, is no time."""
+    if not isinstance(stamp, str) or not STAMP.fullmatch(stamp):
         return None
+    if stamp.endswith("Z"):
+        stamp = stamp[:-1] + "+00:00"
+    head, dot, rest = stamp.partition(".")
+    if dot:  # fractional seconds padded to six digits, which every Python 3 fromisoformat reads
+        frac, offset = rest[:-6], rest[-6:]
+        stamp = f"{head}.{frac.ljust(6, '0')}{offset}"
     try:
-        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        return datetime.datetime.fromisoformat(stamp)
     except ValueError:
         return None
 
@@ -973,6 +985,14 @@ def ci_repair(forge, kind, pr, number, merge_sha, runs, sha):
     rep = {"sha": sha}
     step = "reading the merge commit's failed runs"
     try:
+        # a repair is considered only when every run on the merge commit finished with a word its forge
+        # documents: a sibling's failure never stands for a run that has not finished or cannot be read
+        unfinished = [r for r in runs if r["result"] == "pending"]
+        if unfinished:
+            name = text(unfinished[0]["name"])
+            raise Refused(f"the run {json.dumps(name) if name else '(without a name)'} on the merge commit has not finished "
+                          "or reports a state its forge does not document; a repair is read only when every run "
+                          "finished with a documented pass or failure")
         failed = [r["name"] for r in runs if r["result"] in ("failed", "failed: known flaky")]
         if not all(text(n) for n in failed):
             raise Refused("a run that failed on the merge commit has no name to look for on the commit")

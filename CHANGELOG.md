@@ -16,8 +16,12 @@ content fixes inside existing skills. The current version is in `VERSION`.
   `stale`, `startup_failure`; Gitea `error`, `failure`, `warning`; GitLab
   `failed`, `canceled`, `skipped`). Any other value, unreadable included, is
   `pending`, so `--ci-repaired-by` no longer repairs a run that never
-  reported a failure. GitHub's later pull request counts as merged only when
-  its `merged_at` reads as a time with its offset. In verify-delivery and in
+  reported a failure. A repair is considered only when every run on the merge
+  commit finished with a documented pass or failure: one still running or
+  unreadable beside a failure refuses it, naming the run. A time reads only
+  where it ends in `Z` or an offset of hours and minutes with nothing after
+  it, and GitHub's later pull request counts as merged only when its
+  `merged_at` reads as such a time. In verify-delivery and in
   forge-gates' `gates`, a comment's creation or edit time without its offset
   is no readable time, so the reviews check is `pending`.
 - verify-delivery and forge-gates: a forge answer that is not of the shape
