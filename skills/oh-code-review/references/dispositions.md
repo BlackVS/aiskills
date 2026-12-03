@@ -199,10 +199,12 @@ the number.
 
 When a pull request changes a guard on a sensitive surface (the review gates'
 "The way into a review"), the review reads its table and its list of what was
-tried and not reached, meaning a cell that no test or probe got to. A cell the
+tried and what was not reached, meaning a cell that no test or probe got to. A cell the
 reviewer can try, it tries with a concrete value, and disposes the result as
-usual. A place it notices and does not try is named in the review as not
-reached; it is not reported as an uncovered improvement. A finding on a path
+usual. A cell the pull request records as tried stays tried; the review may
+say which of those it repeated. A cell with no recorded test or probe, which
+the reviewer notices and does not try, is named in the review as not reached;
+it is not reported as an uncovered improvement. A finding on a path
 the description names as a non-goal is a FOLLOW_UP, unless the change itself
 made that path worse, which is judged as any other finding.
 

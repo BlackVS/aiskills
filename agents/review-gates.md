@@ -80,7 +80,7 @@ each, the changed code was a guard.
   something passes: a check, a filter, a bound or a gate. A task that
   changes one states its criterion before the work as a finite table: the
   inputs the guard reads on the plain path, each by the kinds of value or the
-  states each can have, by its spellings (other bytes for the same value,
+  states it can have, by its spellings (other bytes for the same value,
   such as an escape, leading zeros or a longer fraction), and by each place
   it is repeated back, in an answer or a refusal, with the bound that holds
   it there. Anything the table leaves out is named as out of
@@ -99,8 +99,9 @@ each, the changed code was a guard.
   sensitive surface, the author, and the second local reader where one is
   required, each try to refute the criterion with concrete values from its
   table. The pull request lists what was tried and what was not reached,
-  meaning a cell that no test or probe got to. That list is empty before
-  the request, or each entry carries the scope owner's reason. A place a
+  meaning a cell that no test or probe got to. Before the request no cell
+  is left not reached, or each one that is carries the scope owner's
+  reason. A place a
   reviewer notices and does not cover is tried then, not postponed to a
   follow-up.
 - **The third return asks for the method.** At the third external return of
