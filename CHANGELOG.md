@@ -21,13 +21,16 @@ conversation (#169). An entry of `post-review --deny-file` can match as a
 whole word (#167).
 
 **Before upgrading:** check each file you pass to `post-review --deny-file`
-for a line that begins with `=` or with `\=`; every other line reads as
-before.
+for a line whose first character after any leading whitespace is `=`, or
+whose first two such characters are `\=`. Every other line reads as before.
 
-- A line `=word` (or `= word`) becomes a whole-word entry for `word`, and
-  stops matching inside longer text. Write it as `\=word` to keep a fragment.
-- A line that is only `=`, with or without spaces after it, becomes no entry
-  and refuses nothing. Write it as `\=` to keep refusing `=`.
+- To keep a line that begins with `=` reading exactly as it did in 1.49.2,
+  put a backslash immediately before the `=` and change nothing else in the
+  line (for example `=word` as `\=word`, `= word` as `\= word`, a lone `=`
+  as `\=`).
+- Left as it is, such a line with text after the `=` becomes a whole-word
+  entry for that text and stops matching inside longer text; with nothing
+  after the `=`, it becomes no entry and refuses nothing.
 - A line that begins with `\=` now matches without the backslash, so it
   refuses more text than before, never less.
 
