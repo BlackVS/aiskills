@@ -9,6 +9,46 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+## [1.50.0] - 2026-12-03
+
+The readiness check and the review rule read the owner's lines.
+forge-gates `gates` answers exit 5 (`person_merge_only`) instead of ready
+for a pull request whose counted READY review carries an `OWNER-RISK:`
+line, and reports `OWNER-ROUNDS:` lines (#168). The review rule lets the
+project's coordinating session merge such a pull request, and write the
+`OWNER-ROUNDS:` line, on the person's explicit word given in its own
+conversation (#169). An entry of `post-review --deny-file` can match as a
+whole word (#167).
+
+**Before upgrading:** check each file you pass to `post-review --deny-file`
+for a line that begins with `=`. Such a line becomes a whole-word entry; the
+entry under "Added" says how to keep it a fragment.
+
+**After the release, on a machine with the skill set installed:** run the
+one-liner again, or `./install.sh` with the same flags from a checkout of the
+release (`git fetch --tags && git checkout v1.50.0`). Include `-a`
+(`--agents-md`), as the one-liner's default does, because the review-gates
+block changed. A caller that merges only on `gates` exit 0 needs no change:
+it stops at exit 5. To see that it took effect:
+
+- `.ai-skills.json` in each skills directory names `"version": "1.50.0"`;
+- where the manifest lists `forge-gates`,
+  `forge-gates/scripts/forge_gates.py` there contains `person_merge_only`;
+- `oh-code-review/references/dispositions.md` there contains
+  `coordinating session may write it`;
+- the instructions file the block was written into (for a user install,
+  `~/.claude/CLAUDE.md`) contains `it is where the session asks the person`.
+
+**After the release, on a site of the external reviewer:** follow the 1.50.0
+row of `consumers/openhands-review-hook/UPDATING.md`. The prompt template and
+the runtime are unchanged; the review-gates block and the skills changed. A
+site re-applies the block and refreshes the installed skills, as "Every
+release" says: an installed forge-gates older than 1.50.0 has no exit 5. For
+the skill the reviewer reads, a site whose `SKILL_SOURCE` clones a release
+tag changes the tag to `v1.50.0` and renders the prompt again, and a legacy
+receiver is then restarted while idle; one that reads a local copy refreshes
+it; a clone with no branch named needs nothing for the reviewer's skill.
+
 ### Added
 
 - forge-gates: `gates` reads the owner's lines of the review rule.
@@ -98,9 +138,10 @@ content fixes inside existing skills. The current version is in `VERSION`.
     depends on where its reviewer reads the skill
     (`consumers/openhands-review-hook/UPDATING.md`, "The skill the reviewer
     follows"). A clone with no branch named follows `main` and needs
-    nothing. A clone of a release tag carries the tag in the rendered
-    prompt: change the tag in the site file, render the prompt and install
-    it (UPDATING.md, "Every release"). A local copy is refreshed to this release.
+    nothing for the reviewer's skill. A clone of a release tag carries the
+    tag in the rendered prompt: change the tag in the site file, render the
+    prompt and install it (UPDATING.md, "Every release"). A local copy is
+    refreshed to this release.
 
 ## [1.49.2] - 2026-11-30
 
