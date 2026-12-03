@@ -378,7 +378,8 @@ class Verify:
             want = outcome(baseline, valid)
             self.assertEqual(want[:2], expected)
             self.assertEqual(len(want[4]), 1)
-            for stamp in ("2026-09-27T13:10:00", "2026-09-27T13:10:00Z:30", "2026-09-27T13:10:00+00:00:30", "unknown", None):
+            for stamp in ("2026-09-27T13:10:00", "2026-09-27T13:10:00Z:30", "2026-09-27T13:10:00+00:00:30",
+                          "2026-09-27T13:10:00+00:60", "unknown", None):
                 with self.subTest(baseline=baseline, submitted_at=stamp):
                     self.assertEqual(outcome(baseline, stamp), want)
 
@@ -1224,6 +1225,8 @@ class RepairCases:
                  # text after the Z or after the offset is no time either (the seventh return's case)
                  "an unmerged pull request with text after the merge time's Z": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00Z:30"),
                  "an unmerged pull request with text after the merge time's offset": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00+00:00:30"),
+                 # an offset whose minutes are 60, which the parser reads as one hour more (the eighth return's case)
+                 "an unmerged pull request with offset minutes of 60": lambda p: p.update(merged=False, merged_at="2026-09-28T10:00:00+00:60"),
                  "the delivered pull request itself": lambda p: p.update(number=42),
                  "another base branch": lambda p: p.update(base={"ref": "release"})}
         for name, edit in cases.items():
@@ -2489,7 +2492,8 @@ class GitLabRepair(unittest.TestCase):
 
 
 class Times(unittest.TestCase):
-    """`when` reads a time only where it ends in Z or in an offset of hours and minutes, with nothing after it."""
+    """`when` reads a time only where it ends in Z or in an offset of hours and minutes, with nothing after it,
+    and only where the time read, written back in the form it was read in, is the text."""
 
     def test_each_forges_real_forms_still_read(self):
         utc = datetime.timezone.utc
@@ -2512,6 +2516,24 @@ class Times(unittest.TestCase):
                       "unknown", "", None, 1732445194):
             with self.subTest(stamp=stamp):
                 self.assertIsNone(vd.when(stamp))
+
+    def test_a_form_the_parser_normalises_or_forgives_is_no_time(self):
+        for stamp in ("2026-09-28T10:00:00+00:60",  # the eighth return's case: read as +01:00
+                      "2026-09-28T10:00:00-00:60", "2026-09-28T10:00:00+05:99", "2026-09-28T10:00:00+24:00",
+                      "2026-09-28T10:00:00-00:00", "2026-09-28T24:00:00Z", "2026-09-28T23:59:60Z",
+                      "2026-09-28T10:60:00Z", "2026-13-01T10:00:00Z", "2026-02-30T10:00:00Z",
+                      "2026-09-28T10:00:00z", "2026-09-28t10:00:00Z", "2026-09-28 10:00:00Z"):
+            with self.subTest(stamp=stamp):
+                self.assertIsNone(vd.when(stamp))
+
+    def test_the_last_offset_and_fraction_digits_still_read(self):
+        utc = datetime.timezone.utc
+        for stamp, expected in {"2026-09-28T10:00:00+23:59": datetime.datetime(2026, 9, 27, 10, 1, tzinfo=utc),
+                                "2026-09-28T10:00:00-23:59": datetime.datetime(2026, 9, 29, 9, 59, tzinfo=utc),
+                                "2026-09-28T10:00:00.120Z": datetime.datetime(2026, 9, 28, 10, 0, 0, 120000, tzinfo=utc),
+                                "2026-09-28T10:00:00.123456-01:30": datetime.datetime(2026, 9, 28, 11, 30, 0, 123456, tzinfo=utc)}.items():
+            with self.subTest(stamp):
+                self.assertEqual(vd.when(stamp), expected)
 
 
 class CredentialStore(unittest.TestCase):

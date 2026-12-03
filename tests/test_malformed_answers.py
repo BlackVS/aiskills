@@ -44,7 +44,9 @@ def undocumented(key, v, form="value"):
         return MISSING
     if key in TIME_KEYS:
         # beyond: the time as served with text after its offset ("Z:30" for a time in Z)
-        return {"value": "unknown", "offsetless": "2026-09-28T10:00:00", "beyond": v + ":30"}[form]
+        # hour: the time with offset minutes of 60, which a parser reads as one hour more
+        hour = re.sub(r"(?:Z|([+-]\d{2}):\d{2})$", lambda m: (m.group(1) or "+00") + ":60", v)
+        return {"value": "unknown", "offsetless": "2026-09-28T10:00:00", "beyond": v + ":30", "hour": hour}[form]
     if form != "value":
         return MISSING
     if key in STATE_KEYS:
@@ -92,7 +94,7 @@ def apply(node, path, kind):
             if not isinstance(v, str):
                 continue
             node[k] = v + "\ud800"
-        elif kind in ("value", "offsetless", "beyond"):
+        elif kind in ("value", "offsetless", "beyond", "hour"):
             new = undocumented(k, v, kind)
             if new is MISSING:
                 continue
@@ -209,7 +211,8 @@ SCENARIOS = {
 # UTF-8 text holds; served only where the field holds a text.
 # offsetless: a time without its offset, served only where a time is read.
 # beyond: a time with text after its offset, served only where a time is read.
-KINDS = ("absent", "null", "wrong", *TYPED, "unpaired", "value", "offsetless", "beyond")
+# hour: a time whose offset minutes are 60 (read as one hour more), served only where a time is read.
+KINDS = ("absent", "null", "wrong", *TYPED, "unpaired", "value", "offsetless", "beyond", "hour")
 
 
 def vd_run(cls, scenario, mut, extra=()):
@@ -466,7 +469,7 @@ ALLOWED = {
     ("vd-github", "formal reviews", "(whole answer)"): (A, NOT_COUNTED),
     ("vd-github", "formal reviews", "*"): (A, NOT_COUNTED),
     ("vd-github", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
-    ("vd-github", "formal reviews", "*.submitted_at"): ("anwftzlduvob", FORMAL_TIME),
+    ("vd-github", "formal reviews", "*.submitted_at"): ("anwftzlduvobh", FORMAL_TIME),
     ("vd-github", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
     ("vd-github", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
     ("vd-github", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
@@ -598,7 +601,7 @@ ALLOWED = {
     ("vd-github-older-head", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
     ("vd-github-older-head", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
     ("vd-github-older-head", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
-    ("vd-github-older-head", "formal reviews", "*.submitted_at"): ("anwftzlduvob", FORMAL_TIME),
+    ("vd-github-older-head", "formal reviews", "*.submitted_at"): ("anwftzlduvobh", FORMAL_TIME),
     ("vd-github-older-head", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
     ("vd-github-older-head", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
     ("vd-github-rebase", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
@@ -609,7 +612,7 @@ ALLOWED = {
     ("vd-github-rebase", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
     ("vd-github-rebase", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
     ("vd-github-rebase", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
-    ("vd-github-rebase", "formal reviews", "*.submitted_at"): ("anwftzlduvob", FORMAL_TIME),
+    ("vd-github-rebase", "formal reviews", "*.submitted_at"): ("anwftzlduvobh", FORMAL_TIME),
     ("vd-github-rebase", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
     ("vd-github-rebase", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
     ("vd-github-repair", "check runs", "check_runs.*.html_url"): ("anwftzldu", DISPLAY),
@@ -619,7 +622,7 @@ ALLOWED = {
     ("vd-github-repair", "formal reviews", "*.author_association"): ("anwftzldu", NOT_COUNTED),
     ("vd-github-repair", "formal reviews", "*.body"): ("anfzldu", NOT_COUNTED),
     ("vd-github-repair", "formal reviews", "*.html_url"): ("anwftzldu", NOT_COUNTED),
-    ("vd-github-repair", "formal reviews", "*.submitted_at"): ("anwftzlduvob", FORMAL_TIME),
+    ("vd-github-repair", "formal reviews", "*.submitted_at"): ("anwftzlduvobh", FORMAL_TIME),
     ("vd-github-repair", "formal reviews", "*.user"): ("anfzsl", NOT_COUNTED),
     ("vd-github-repair", "merge commit", "html_url"): ("anwftzldu", DISPLAY),
     ("vd-github-repair", "merge commit", "parents"): (AN, NO_PARENT),
@@ -670,7 +673,7 @@ ALLOWED = {
     ("vd-gitlab-squash", "user", "bot"): (A, TOKEN_BOT),
     ("vd-gitlab-abbreviated", "mr commits", "(whole answer)"): (A, "an empty commits list the forge sent is a valid answer: no commit shares the abbreviation"),
     ("vd-gitea-repair", "later pull", "state"): ("anwftzlduv", LATER_PULL_GITEA),
-    ("vd-gitea-repair", "later pull", "merged_at"): ("anwftzlduvob", LATER_PULL_GITEA),
+    ("vd-gitea-repair", "later pull", "merged_at"): ("anwftzlduvobh", LATER_PULL_GITEA),
     ("vd-gitea-repair", "ancestry", "commits"): ("anwftzsd", GITEA_DESCENT),
     ("vd-gitea", "pull", "state"): ("v", MERGED_STATE),
     ("vd-gitea-older-head", "pull", "state"): ("v", MERGED_STATE),

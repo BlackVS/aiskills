@@ -544,19 +544,25 @@ STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\
 
 def when(stamp):
     """An API timestamp as an aware datetime; None if absent or not a time of the STAMP form: a Z or
-    an offset with text after it, or a time without either, is no time."""
+    an offset with text after it, or a time without either, is no time. A text is a time only when
+    the parsed time, written back in the form it was read in, is that text, so whatever the parser
+    normalises or forgives (an offset of "+00:60", say) is no time."""
     if not isinstance(stamp, str) or not STAMP.fullmatch(stamp):
         return None
-    if stamp.endswith("Z"):
-        stamp = stamp[:-1] + "+00:00"
-    head, dot, rest = stamp.partition(".")
+    read = stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp
+    head, dot, rest = read.partition(".")
+    frac = rest[:-6]
     if dot:  # fractional seconds padded to six digits, which every Python 3 fromisoformat reads
-        frac, offset = rest[:-6], rest[-6:]
-        stamp = f"{head}.{frac.ljust(6, '0')}{offset}"
+        read = f"{head}.{frac.ljust(6, '0')}{rest[-6:]}"
     try:
-        return datetime.datetime.fromisoformat(stamp)
+        t = datetime.datetime.fromisoformat(read)
     except ValueError:
         return None
+    minutes = int(t.utcoffset().total_seconds()) // 60
+    back = t.replace(tzinfo=None, microsecond=0).isoformat()
+    back += f".{t.microsecond:06d}"[:len(frac) + 1] if dot else ""
+    back += "Z" if stamp.endswith("Z") else f"{'-' if minutes < 0 else '+'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+    return t if back == stamp else None
 
 
 def moment(v):

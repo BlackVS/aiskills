@@ -20,7 +20,9 @@ content fixes inside existing skills. The current version is in `VERSION`.
   commit finished with a documented pass or failure: one still running or
   unreadable beside a failure refuses it, naming the run. A time reads only
   where it ends in `Z` or an offset of hours and minutes with nothing after
-  it, and GitHub's later pull request counts as merged only when its
+  it, and only when the time read, written back in that same form, is the
+  text: an offset of `+00:60`, which the parser would read as one hour more,
+  or an hour of 24 is no time. GitHub's later pull request counts as merged only when its
   `merged_at` reads as such a time. In verify-delivery and in
   forge-gates' `gates`, a comment's creation or edit time without its offset
   is no readable time, so the reviews check is `pending`.
