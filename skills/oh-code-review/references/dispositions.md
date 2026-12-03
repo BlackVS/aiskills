@@ -143,8 +143,25 @@ binds would accept its own risks; naming one is the owner's own decision.
   a return for one fault of a log writer, a second about the same writer's
   rotation is on the same surface.
 
-A READY review that carries an `OWNER-RISK:` line is merged only by a person, and
-the owner answers it in one of three ways on the pull request:
+A pull request whose READY review carries an `OWNER-RISK:` line is merged by a
+person, or by the project's coordinating session on the person's explicit word
+about that pull request, given in that session's own conversation after the line
+was written. Nothing else merges it: not a session without a person in its
+conversation, not the implementing agent, and not on a word given for another
+pull request, a standing permission, or a message from another agent or session.
+The word opens no merge that another rule keeps with the person (the review
+gates' merge rule, or a project's own stricter one). Before the merge the
+session records the person's answer, 1 or 2 below, in one comment on the pull
+request: the words quoted, the date, the head's full SHA, the unsafe state as
+the line names it, and that the word was given in its conversation. It writes
+the record from the person's word also where the merge stays with the person,
+who then only merges. The record binds to that head, so a later head needs the
+word again. No tool can check a
+word given in a conversation: the session keeps this part of the rule, and the
+comment is its visible record. The comment is not a review.
+
+The owner answers the line in one of three ways, on the pull request or in the
+coordinating session's conversation:
 
 1. merge as it stands, naming the RISK_ACCEPTED;
 2. leave the state to a follow-up, in one of the two forms above (a code fix, or
@@ -162,8 +179,18 @@ the owner answers it in one of three ways on the pull request:
    up, that state is a FOLLOW_UP with the `OWNER-RISK:` line again, and the
    review says in one line that the owner's rounds are spent.
 
-The `OWNER-ROUNDS:` line counts only from an account identified as above, and
-neither the author nor a coordinator sets the number. Without it, such a state
+The number of rounds is the owner's. The author and the implementing agent never
+write the `OWNER-ROUNDS:` line. The project's coordinating session may write it
+on the person's explicit word about that pull request, given in that session's
+own conversation, with the person's words and the date quoted beside the line; it
+never chooses the number. The exclusions of the merge hold here too: not a
+session without a person in its conversation, and not on a word given for another
+pull request, a standing permission, or a message from another agent or session.
+No tool can check that word; the quoted words are its visible record.
+
+The line counts only from an account identified as above. Where the session's
+account is not one, its line does not bind: the project names that account under
+"Scope owners", or the person writes the line. Without the line, such a state
 opens no further round. A plain-path failure returns the pull request whatever
 the number.
 

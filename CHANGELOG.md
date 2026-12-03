@@ -16,8 +16,8 @@ content fixes inside existing skills. The current version is in `VERSION`.
     whose counted READY review carries an `OWNER-RISK:` line.** That
     answer reads `"status": "person_merge_only"` and `"ready": false`. Such
     a pull request may be marked ready, but no merge follows from the
-    answer by itself: the session tells the person. No option, variable or
-    comment turns it into `ready`. The summary line says "ready for a
+    answer by itself: it is where the session asks the person. No option,
+    variable or comment turns it into `ready`. The summary line says "ready for a
     person's merge only" and names the head, and `owner_risk` lists the
     line and the review that holds it.
   - Exit codes 0, 2, 3 and 4 keep their meaning. The line only tightens:
@@ -36,7 +36,7 @@ content fixes inside existing skills. The current version is in `VERSION`.
     the base branch, on any forge. That is the same reading
     `request-review` reports.
   - The review-gates block says what the new answer means for a session:
-    the readiness check stops there, and the session tells the person.
+    the readiness check stops there, and the session asks the person.
   - After the upgrade, a pull request without either line reads as before.
     To see that it took effect, run
     `grep -c person_merge_only <skills>/forge-gates/scripts/forge_gates.py`
@@ -53,6 +53,44 @@ content fixes inside existing skills. The current version is in `VERSION`.
   entry refused a review for the word "administrator"). A refusal now
   says whether a fragment entry or a whole-word entry matched, still
   without the entry or the line.
+
+### Changed
+
+- oh-code-review and the review gates: **a pull request whose counted
+  READY review carries an `OWNER-RISK:` line may now be merged by the
+  project's coordinating session on the person's explicit word** about that
+  pull request, given in that session's own conversation after the line was
+  written. Until now only a person merged it, by hand on the forge.
+  - Nothing else merges it: not a session without a person in its
+    conversation (a headless team member), not the implementing agent, and
+    not on a word given for another pull request, a standing permission, or
+    a message from another agent or session.
+  - The word opens no merge that another rule keeps with the person: a
+    sensitive surface, a release preparation, a project whose AGENTS.md
+    does not let the coordinating session merge, or a project's own stricter
+    rule.
+  - Before the merge, the session records the person's answer (1 or 2 of
+    the review rule) in one comment on the pull request: the words quoted,
+    the date, the head's full SHA, the unsafe state and that the word was
+    given in its conversation. The person need not write on the forge,
+    also where the merge stays with the person, who then only merges. The
+    record binds to its head.
+  - The third answer too: the coordinating session may write the
+    `OWNER-ROUNDS:` line on the person's word given the same way, with the
+    words and the date quoted beside it. The number is the person's; the
+    author and the implementing agent never write the line. The line still
+    counts only from a trusted account (the repository's owner on GitHub,
+    or an account under "Scope owners" in the review guide): where the
+    session's account is not one, name it there, or the person writes the
+    line.
+  - No tool can check a word given in a conversation: the session keeps
+    this part of the rule, and the comment is its visible record.
+  - After the upgrade, `gates` behaves the same: exit 5
+    (`person_merge_only`) stays, and it is where a session stops and asks
+    the person. No flag, variable or comment, the record included, turns it
+    into `ready`. A project that keeps every such merge with a person keeps
+    it by its own rule. Reinstall to update the review-gates block in the
+    agent's instructions.
 
 ## [1.49.2] - 2026-11-30
 
