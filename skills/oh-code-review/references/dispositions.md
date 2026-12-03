@@ -182,8 +182,9 @@ coordinating session's conversation:
 The number of rounds is the owner's. The author and the implementing agent never
 write the `OWNER-ROUNDS:` line. The project's coordinating session may write it
 on the person's explicit word about that pull request, given in that session's
-own conversation, with the person's words and the date quoted beside the line; it
-never chooses the number. The exclusions of the merge hold here too: not a
+own conversation, and never chooses the number. The line stands alone and
+unquoted on its own line; the person's words, quoted, and the date stand on other
+lines of the same comment. The exclusions of the merge hold here too: not a
 session without a person in its conversation, and not on a word given for another
 pull request, a standing permission, or a message from another agent or session.
 No tool can check that word; the quoted words are its visible record.

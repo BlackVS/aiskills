@@ -76,25 +76,31 @@ content fixes inside existing skills. The current version is in `VERSION`.
     also where the merge stays with the person, who then only merges. The
     record binds to its head.
   - The third answer too: the coordinating session may write the
-    `OWNER-ROUNDS:` line on the person's word given the same way, with the
-    words and the date quoted beside it. The number is the person's; the
-    author and the implementing agent never write the line. The line still
-    counts only from a trusted account (the repository's owner on GitHub,
-    or an account under "Scope owners" in the review guide): where the
-    session's account is not one, name it there, or the person writes the
-    line.
+    `OWNER-ROUNDS:` line on the person's word given the same way. The line
+    stands alone and unquoted on its own line; the person's words and the
+    date stand on other lines of the same comment. The number is the
+    person's; the author and the implementing agent never write the line.
+    The line still counts only from a trusted account (the repository's
+    owner on GitHub, or an account under "Scope owners" in the review
+    guide): where the session's account is not one, name it there, or the
+    person writes the line.
   - No tool can check a word given in a conversation: the session keeps
     this part of the rule, and the comment is its visible record.
   - After the upgrade, `gates` behaves the same: exit 5
     (`person_merge_only`) stays, and it is where a session stops and asks
     the person. No flag, variable or comment, the record included, turns it
     into `ready`. A project that keeps every such merge with a person keeps
-    it by its own rule. Reinstall to update the review-gates block in the
-    agent's instructions.
-  - A hands site: the prompt template is unchanged, so nothing is
-    re-rendered. The external reviewer reads the new rounds rule once the
-    site's copy of `oh-code-review` is this release's
-    (`consumers/openhands-review-hook/UPDATING.md`, "Every release").
+    it by its own rule. To update the review-gates block in the agent's
+    instructions, reinstall with `--agents-md` (`-AgentsMd`), as at the
+    first install; a reinstall without it refreshes the skills only.
+  - A hands site: the prompt template is unchanged, and the external
+    reviewer reads the new rounds rule from the skill. What the site does
+    depends on where its reviewer reads the skill
+    (`consumers/openhands-review-hook/UPDATING.md`, "The skill the reviewer
+    follows"). A clone with no branch named follows `main` and needs
+    nothing. A clone of a release tag carries the tag in the rendered
+    prompt: change the tag in the site file, render the prompt and install
+    it (UPDATING.md, "Every release"). A local copy is refreshed to this release.
 
 ## [1.49.2] - 2026-11-30
 

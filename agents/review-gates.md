@@ -217,8 +217,9 @@ Pull request lifecycle:
     session writes the record from the person's word also where the merge
     stays with the person; the person then only merges.
   - For the third answer, the session writes the `OWNER-ROUNDS:` line itself
-    on the same kind of word, with the person's words and the date quoted
-    beside it. The number is the person's, never the session's, and the
+    on the same kind of word. The line stands alone and unquoted on its own
+    line; the person's words and the date stand on other lines of the same
+    comment. The number is the person's, never the session's, and the
     author and the implementing agent never write the line. It binds only
     from an account the review rule trusts; where the session's account is
     not one, the project names it under "Scope owners" or the person writes
