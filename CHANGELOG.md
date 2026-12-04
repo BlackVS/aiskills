@@ -9,6 +9,45 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+## [1.50.1] - 2026-12-04
+
+verify-delivery and forge-gates read a forge answer that is not of the shape
+the forge documents as `malformed` instead of a traceback or a pass
+(verify-delivery and `gates`: exit 4, `pending`; `request-review` refuses
+with exit 3), and post-merge CI fails only on a failure word the forge
+documents (#171). The review rule adds five rules to "The way into a
+review" for a change to a guard, and oh-code-review's dispositions say the
+reviewer's part (#172). No skill, prompt or installer option is new, so this
+is a patch release.
+
+**After the release, on a machine with the skill set installed:** run the
+one-liner again, or `./install.sh` with the same flags from a checkout of the
+release (`git fetch --tags && git checkout v1.50.1`). Include `-a`
+(`--agents-md`), as the one-liner's default does, because the review-gates
+block changed. A caller of verify-delivery or of `gates` that acts only on
+exit 0 needs no change: a malformed answer never gives exit 0. To see
+that it took effect:
+
+- `.ai-skills.json` in each skills directory names `"version": "1.50.1"`;
+- where the manifest lists `verify-delivery`,
+  `verify-delivery/verify_delivery.py` there contains `"malformed"`;
+- where the manifest lists `oh-code-review`,
+  `oh-code-review/references/dispositions.md` there contains
+  `A guard's table`;
+- the instructions file the block was written into (for a user install,
+  `~/.claude/CLAUDE.md`) contains
+  `A break-it pass before the first external request`.
+
+**After the release, on a site of the external reviewer:** follow the 1.50.1
+row of `consumers/openhands-review-hook/UPDATING.md`. The prompt template and
+the runtime are unchanged; the review-gates block and the skills changed. A
+site re-applies the block and refreshes the installed skills, as "Every
+release" says. For the skill the reviewer reads, a site whose `SKILL_SOURCE`
+clones a release tag changes the tag to `v1.50.1` and renders the prompt
+again, and a legacy receiver is then restarted while idle; one that reads a
+local copy refreshes it; a clone with no branch named needs nothing for the
+reviewer's skill.
+
 ### Changed
 
 - review-gates: five rules join "The way into a review" for a change to a
