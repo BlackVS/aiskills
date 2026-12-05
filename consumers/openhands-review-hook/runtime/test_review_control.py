@@ -184,8 +184,9 @@ class PolicyTests(unittest.TestCase):
                 with self.subTest(base=base), patch.dict(os.environ, {'OPENHANDS_API': base}):
                     self.assertEqual(send([wrong])[0], 401)
             # the base may end in a slash; a proxy in the environment is not used
+            # (the bypass lists are cleared, so only the explicit proxy disabling keeps this request direct)
             with patch.dict(os.environ, {'OPENHANDS_API': self.canvas.url + '/', 'HTTP_PROXY': f'http://127.0.0.1:{port}',
-                                         'http_proxy': f'http://127.0.0.1:{port}'}):
+                                         'http_proxy': f'http://127.0.0.1:{port}', 'NO_PROXY': '', 'no_proxy': ''}):
                 self.canvas.requests = []
                 self.assertEqual(send([wrong])[0], 200)
                 self.assertEqual([path for path, _ in self.canvas.requests], ['/api/settings'])

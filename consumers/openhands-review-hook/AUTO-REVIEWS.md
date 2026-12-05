@@ -347,7 +347,8 @@ Canvas image unchanged during this installation.
    otherwise the request's own `X-Session-API-Key` and `Authorization` headers
    (each at most once and on one line, nothing else) are sent to Canvas's `GET /api/settings`
    at `OPENHANDS_API`, and only a 2xx answer admits; any other status, a
-   redirect, a timeout of 5 seconds or no answer is a 401. A Canvas that
+   redirect, a wait of more than 5 seconds for the connection or for the
+   answer's headers, or no answer is a 401. A Canvas that
    checks session keys therefore keeps this API closed to everyone without
    one, and a Canvas that does not (its image sets `OH_SESSION_API_KEYS_0` only
    when it generates the key itself, so a site that sets

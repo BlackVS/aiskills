@@ -18,7 +18,7 @@ from review_policy import PairMismatch, load_settings, profiles, save_settings
 
 REPLIED = object()  # json_body() already answered the request
 CANVAS_CHECK_PATH = '/api/settings'  # an authenticated Canvas read; only its status is used
-CANVAS_CHECK_SECONDS = 5
+CANVAS_CHECK_SECONDS = 5  # for each wait (the connection, then the answer's headers), not their sum
 CREDENTIAL_HEADERS = ('X-Session-API-Key', 'Authorization')
 
 
@@ -31,7 +31,7 @@ def canvas_admits(headers):
     """Whether Canvas accepts these credentials: the request's own X-Session-API-Key and
     Authorization headers, and no other, are sent to Canvas's settings read, and only a 2xx
     answer admits. Its body is never read. A credential header that appears twice, a redirect,
-    any other status, a timeout or a failed connection refuses, so a site whose Canvas checks
+    any other status, a wait longer than CANVAS_CHECK_SECONDS or a failed connection refuses, so a site whose Canvas checks
     keys keeps this API exactly as closed, and one whose Canvas does not opens both alike.
     A value folded over several lines (obs-fold, which http.server keeps with its CR LF) is
     refused rather than passed on, so what Canvas reads is never a matter of its parser."""
