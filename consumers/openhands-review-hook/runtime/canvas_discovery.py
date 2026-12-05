@@ -238,9 +238,14 @@ def stores():
     SDK 1.46 exposed process-wide accessors in the agent server's persistence
     package; SDK 1.49 dropped them and constructs the stores on the default
     persistence directory (`OH_PERSISTENCE_DIR`, else `~/.openhands`).
+    SDK 1.66 dropped `get_default_config`; `load_config` in the same module
+    builds the same configuration from the OH_* variables, cipher included.
     """
-    from openhands.agent_server.config import get_default_config
-    cipher = get_default_config().cipher
+    try:
+        from openhands.agent_server.config import get_default_config as server_config
+    except ImportError:  # SDK >= 1.66
+        from openhands.agent_server.config import load_config as server_config
+    cipher = server_config().cipher
     try:
         from openhands.agent_server.persistence import get_provider_connections_store, get_llm_profile_store
         return cipher, get_provider_connections_store(), get_llm_profile_store()
