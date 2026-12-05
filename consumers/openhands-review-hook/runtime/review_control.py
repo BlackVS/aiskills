@@ -32,11 +32,13 @@ def canvas_admits(headers):
     Authorization headers, and no other, are sent to Canvas's settings read, and only a 2xx
     answer admits. Its body is never read. A credential header that appears twice, a redirect,
     any other status, a timeout or a failed connection refuses, so a site whose Canvas checks
-    keys keeps this API exactly as closed, and one whose Canvas does not opens both alike."""
+    keys keeps this API exactly as closed, and one whose Canvas does not opens both alike.
+    A value folded over several lines (obs-fold, which http.server keeps with its CR LF) is
+    refused rather than passed on, so what Canvas reads is never a matter of its parser."""
     forwarded = {}
     for name in CREDENTIAL_HEADERS:
         values = headers.get_all(name) or []
-        if len(values) > 1:
+        if len(values) > 1 or any('\r' in value or '\n' in value for value in values):
             return False
         if values:
             forwarded[name] = values[0]

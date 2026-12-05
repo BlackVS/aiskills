@@ -137,6 +137,8 @@ class PolicyTests(unittest.TestCase):
             ('no site key, Canvas open', 200, [], '', True, [[]]),
             ('no site key, Canvas closed', 401, [wrong], '', False, [[('x-session-api-key', 'wrong')]]),
             ('other headers stay here', 200, [('Cookie', 'session=1'), ('X-Forwarded-For', '192.0.2.1')], 'test-key', True, [[]]),
+            ('a key folded over two lines', 200, [('X-Session-API-Key', 'wrong\r\n X-Injected: yes')], 'test-key', False, []),
+            ('Authorization folded over two lines', 200, [('Authorization', 'Bearer a\r\n\tb')], 'test-key', False, []),
         ]
         try:
             for case, canvas_status, headers, site_key, admitted, received in rows:

@@ -345,7 +345,7 @@ Canvas image unchanged during this installation.
    Preserve the client's `X-Session-API-Key`/Bearer header. The API admits
    exactly whom Canvas admits: the site's `LOCAL_BACKEND_API_KEY` at once, and
    otherwise the request's own `X-Session-API-Key` and `Authorization` headers
-   (each at most once, nothing else) are sent to Canvas's `GET /api/settings`
+   (each at most once and on one line, nothing else) are sent to Canvas's `GET /api/settings`
    at `OPENHANDS_API`, and only a 2xx answer admits; any other status, a
    redirect, a timeout of 5 seconds or no answer is a 401. A Canvas that
    checks session keys therefore keeps this API closed to everyone without
