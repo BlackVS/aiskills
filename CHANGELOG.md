@@ -9,6 +9,28 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+## [1.50.3] - 2026-12-05
+
+One fix for hands sites: the Auto Reviews page admits whoever Canvas admits,
+so it opens in every browser that can use Canvas there, and stays closed
+where Canvas checks session keys (#176). No skill, prompt or installer
+option changes, so this is a patch release.
+
+**After the release, on a machine with the skill set installed:** nothing to
+do. The skills and the prompts are the ones of 1.50.2; the review-gates block
+is unchanged. Running the installer again refreshes each `.ai-skills.json`
+and installs the same skill content.
+
+**After the release, on a site of the external reviewer:** follow the 1.50.3
+row of `consumers/openhands-review-hook/UPDATING.md`: deploy
+`review_control.py` and restart `review-control` while idle. The prompt
+template and the skill the reviewer follows are unchanged, so the "Every
+release" steps change only the release they name. Before deploying, decide
+whether everyone your Canvas admits may change the reviewer settings: where
+Canvas runs without session keys, that is everyone who can reach it. To see
+that it took effect: without a key, `<proxy origin>/api/review-control/status`
+answers what `<proxy origin>/api/settings` answers.
+
 ### Fixed
 
 - hands: the Auto Reviews page admits whoever Canvas admits. Its settings
@@ -21,7 +43,7 @@ content fixes inside existing skills. The current version is in `VERSION`.
   `Authorization` headers and admits only a 2xx answer. A Canvas that checks
   keys keeps the page closed as before. Deploy `review_control.py` and
   restart `review-control` (`consumers/openhands-review-hook/UPDATING.md`,
-  row Unreleased).
+  row 1.50.3).
 
 ## [1.50.2] - 2026-12-05
 
