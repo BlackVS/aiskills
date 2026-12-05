@@ -9,6 +9,26 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+## [1.50.2] - 2026-12-05
+
+One fix for hands sites: the Auto Reviews settings page works again on
+agent-canvas 1.48.0 (OpenHands SDK 1.66), where the review settings helper
+failed at every action and the page listed no providers (#174). No skill,
+prompt or installer option changes, so this is a patch release.
+
+**After the release, on a machine with the skill set installed:** nothing to
+do. The skills, the prompts and the review-gates block are the ones of
+1.50.1. Running the installer again refreshes each `.ai-skills.json` and
+installs the same skill content.
+
+**After the release, on a site of the external reviewer:** follow the 1.50.2
+row of `consumers/openhands-review-hook/UPDATING.md`: deploy
+`canvas_discovery.py`; no service restarts. The prompt template and the
+skill the reviewer follows are unchanged, so the "Every release" steps change
+only the release they name. To see that it took effect: `cmp` of the
+deployed `canvas_discovery.py` against the release's prints nothing, and the
+Auto Reviews settings page lists the site's providers.
+
 ### Fixed
 
 - hands: the Auto Reviews settings page works again on agent-canvas 1.48.0
@@ -18,7 +38,7 @@ content fixes inside existing skills. The current version is in `VERSION`.
   providers and could not save. It now uses `load_config` where
   `get_default_config` is gone. Reviews themselves were not affected: they
   start saved profiles by name. Deploy `canvas_discovery.py`
-  (`consumers/openhands-review-hook/UPDATING.md`, row Unreleased).
+  (`consumers/openhands-review-hook/UPDATING.md`, row 1.50.2).
 
 ## [1.50.1] - 2026-12-04
 
