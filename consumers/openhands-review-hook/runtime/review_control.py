@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -18,7 +19,7 @@ from review_policy import PairMismatch, load_settings, profiles, save_settings
 
 REPLIED = object()  # json_body() already answered the request
 CANVAS_CHECK_PATH = '/api/settings'  # an authenticated Canvas read; only its status is used
-CANVAS_CHECK_SECONDS = 5  # for each wait (the connection, then the answer's headers), not their sum
+CANVAS_CHECK_SECONDS = 5  # the whole check, from the start of connecting to the answer's last header
 CREDENTIAL_HEADERS = ('X-Session-API-Key', 'Authorization')
 
 
@@ -31,10 +32,15 @@ def canvas_admits(headers):
     """Whether Canvas accepts these credentials: the request's own X-Session-API-Key and
     Authorization headers, and no other, are sent to Canvas's settings read, and only a 2xx
     answer admits. Its body is never read. A credential header that appears twice, a redirect,
-    any other status, a wait longer than CANVAS_CHECK_SECONDS or a failed connection refuses, so a site whose Canvas checks
-    keys keeps this API exactly as closed, and one whose Canvas does not opens both alike.
-    A value folded over several lines (obs-fold, which http.server keeps with its CR LF) is
-    refused rather than passed on, so what Canvas reads is never a matter of its parser."""
+    any other status, no complete answer within CANVAS_CHECK_SECONDS of the start, or a failed
+    connection refuses, so a site whose Canvas checks keys keeps this API exactly as closed,
+    and one whose Canvas does not opens both alike. A value folded over several lines
+    (obs-fold, which http.server keeps with its CR LF) is refused rather than passed on, so
+    what Canvas reads is never a matter of its parser.
+
+    The request runs in a worker thread that is waited for at most CANVAS_CHECK_SECONDS, and an
+    answer counts only when it was complete by then: a socket timeout bounds each read alone,
+    and an answer whose headers arrive in parts could pass every read and still be late."""
     forwarded = {}
     for name in CREDENTIAL_HEADERS:
         values = headers.get_all(name) or []
@@ -44,12 +50,23 @@ def canvas_admits(headers):
             forwarded[name] = values[0]
     base = os.environ.get('OPENHANDS_API', 'http://127.0.0.1:8000').rstrip('/')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
-    try:
-        with opener.open(urllib.request.Request(base + CANVAS_CHECK_PATH, headers=forwarded),
-                         timeout=CANVAS_CHECK_SECONDS) as response:
-            return 200 <= response.status < 300
-    except (OSError, ValueError, http.client.HTTPException):
-        return False
+    deadline = time.monotonic() + CANVAS_CHECK_SECONDS
+    answers = []
+
+    def check():
+        try:
+            # the per-read timeout only ends a worker that the deadline has already given up on
+            with opener.open(urllib.request.Request(base + CANVAS_CHECK_PATH, headers=forwarded),
+                             timeout=CANVAS_CHECK_SECONDS) as response:
+                admitted = 200 <= response.status < 300
+        except (OSError, ValueError, http.client.HTTPException):
+            admitted = False
+        answers.append((admitted, time.monotonic()))
+
+    worker = threading.Thread(target=check, daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    return bool(answers) and answers[0][0] and answers[0][1] <= deadline
 
 
 class DiscoveryFailed(OSError):

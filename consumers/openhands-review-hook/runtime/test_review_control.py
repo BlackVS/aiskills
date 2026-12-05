@@ -23,13 +23,15 @@ HEAD = 'a' * 40
 
 class FakeCanvas:
     """A stand-in for Canvas's settings read: answers every request with `status` (and `location`
-    for a redirect) after `delay` seconds, and records each request's path and headers. Its body
-    is a marker that must never reach review-control's answer."""
+    for a redirect) after `delay` seconds, and records each request's path and headers. With
+    `trickle` set to (parts, pause), the headers go out as that many extra header lines, one per
+    pause, so the answer makes progress and still completes late. Its body is a marker that must
+    never reach review-control's answer."""
     BODY = b'{"canvas-body-marker": "never echoed"}'
 
     def __init__(self, status=401):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        self.status, self.location, self.delay, self.requests = status, None, 0, []
+        self.status, self.location, self.delay, self.trickle, self.requests = status, None, 0, None, []
         fake = self
         class Answer(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -39,6 +41,13 @@ class FakeCanvas:
                     self.send_response(fake.status)
                     if fake.location:
                         self.send_header('Location', fake.location)
+                    if fake.trickle:
+                        parts, pause = fake.trickle
+                        self.flush_headers()
+                        for part in range(parts):
+                            time.sleep(pause)
+                            self.wfile.write(f'X-Part: {part}\r\n'.encode())
+                            self.wfile.flush()
                     self.send_header('Content-Length', str(len(FakeCanvas.BODY)))
                     self.end_headers()
                     self.wfile.write(FakeCanvas.BODY)
@@ -179,6 +188,17 @@ class PolicyTests(unittest.TestCase):
                     self.assertEqual(send([wrong])[0], 401)
                 finally:
                     self.canvas.delay = 0
+                # an answer that keeps making progress, each part well within the per-read timeout,
+                # but completes its headers only after the deadline: refused, at the deadline
+                self.canvas.trickle = (8, 0.15)
+                try:
+                    started = time.monotonic()
+                    self.assertEqual(send([wrong])[0], 401)
+                    self.assertLess(time.monotonic() - started, 0.2 + 0.6, 'the answer came at the deadline, not when Canvas finished')
+                    self.canvas.trickle = (2, 0.05)  # the same answer complete within the deadline admits
+                    self.assertEqual(send([wrong])[0], 200)
+                finally:
+                    self.canvas.trickle = None
             closed = socket.socket(); closed.bind(('127.0.0.1', 0)); port = closed.getsockname()[1]; closed.close()
             for base in [f'http://127.0.0.1:{port}', 'not a url', 'http://example.invalid:port']:
                 with self.subTest(base=base), patch.dict(os.environ, {'OPENHANDS_API': base}):
