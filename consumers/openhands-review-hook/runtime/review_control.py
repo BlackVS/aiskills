@@ -1,11 +1,13 @@
 """Authenticated settings API for the Auto Reviews Canvas App."""
 import hmac
+import http.client
 import json
 import os
 import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import socketserver
@@ -15,6 +17,37 @@ from canvas_discovery import Refused, normalize_effort, probe_shape, selection_p
 from review_policy import PairMismatch, load_settings, profiles, save_settings
 
 REPLIED = object()  # json_body() already answered the request
+CANVAS_CHECK_PATH = '/api/settings'  # an authenticated Canvas read; only its status is used
+CANVAS_CHECK_SECONDS = 5
+CREDENTIAL_HEADERS = ('X-Session-API-Key', 'Authorization')
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a redirect is an answer other than 2xx: the request is refused
+
+
+def canvas_admits(headers):
+    """Whether Canvas accepts these credentials: the request's own X-Session-API-Key and
+    Authorization headers, and no other, are sent to Canvas's settings read, and only a 2xx
+    answer admits. Its body is never read. A credential header that appears twice, a redirect,
+    any other status, a timeout or a failed connection refuses, so a site whose Canvas checks
+    keys keeps this API exactly as closed, and one whose Canvas does not opens both alike."""
+    forwarded = {}
+    for name in CREDENTIAL_HEADERS:
+        values = headers.get_all(name) or []
+        if len(values) > 1:
+            return False
+        if values:
+            forwarded[name] = values[0]
+    base = os.environ.get('OPENHANDS_API', 'http://127.0.0.1:8000').rstrip('/')
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+    try:
+        with opener.open(urllib.request.Request(base + CANVAS_CHECK_PATH, headers=forwarded),
+                         timeout=CANVAS_CHECK_SECONDS) as response:
+            return 200 <= response.status < 300
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
 
 
 class DiscoveryFailed(OSError):
@@ -202,14 +235,18 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(body)
 
     def authorized(self):
+        """The site's key admits at once; otherwise whatever Canvas itself admits (canvas_admits),
+        so this page is open exactly where the rest of Canvas is."""
         expected = os.environ.get('LOCAL_BACKEND_API_KEY', '')
         supplied = self.headers.get('X-Session-API-Key', '')
         if not supplied and self.headers.get('Authorization', '').startswith('Bearer '):
             supplied = self.headers['Authorization'][7:]
-        if not expected or not hmac.compare_digest(expected.encode(), supplied.encode()):
-            self.fail(401, 'Authentication required')
-            return False
-        return True
+        if expected and hmac.compare_digest(expected.encode(), supplied.encode()):
+            return True
+        if canvas_admits(self.headers):
+            return True
+        self.fail(401, 'Authentication required')
+        return False
 
     def handle_settings(self, write=False):
         if not self.authorized():

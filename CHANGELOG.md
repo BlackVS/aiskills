@@ -9,6 +9,20 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Fixed
+
+- hands: the Auto Reviews page admits whoever Canvas admits. Its settings
+  API accepted only the site's `LOCAL_BACKEND_API_KEY`, so in a browser
+  whose Canvas backend entry holds no key the page said "Could not load
+  settings" while the rest of Canvas worked there: a Canvas whose site sets
+  that variable runs without session keys and answers any request. The API
+  still admits the site key at once; otherwise it asks Canvas's
+  `GET /api/settings` with the request's own `X-Session-API-Key` and
+  `Authorization` headers and admits only a 2xx answer. A Canvas that checks
+  keys keeps the page closed as before. Deploy `review_control.py` and
+  restart `review-control` (`consumers/openhands-review-hook/UPDATING.md`,
+  row Unreleased).
+
 ## [1.50.2] - 2026-12-05
 
 One fix for hands sites: the Auto Reviews settings page works again on

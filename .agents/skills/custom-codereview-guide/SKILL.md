@@ -116,6 +116,23 @@ review-control API. These re-check the contracts first noted on 2026-09-14
   text from `error.response.message` when the helper throws, and a thrown
   answer is never a success.
 
+Canvas session keys, observed on 2026-12-05 on agent-canvas 1.48.0
+(agent server 1.66.0), on the reference site and on a throwaway container
+of the same image started without `LOCAL_BACKEND_API_KEY`:
+
+- The image's `entrypoint.sh` exports `OH_SESSION_API_KEYS_0` only when
+  neither `LOCAL_BACKEND_API_KEY` nor `OH_SESSION_API_KEYS_0` is set, that
+  is, when it generates the key itself; the same is true of 1.41.0. A site
+  that sets `LOCAL_BACKEND_API_KEY` runs its agent server with no session
+  key, and `GET /api/settings` answers 200 with no key and with a wrong one.
+- With a session key (the throwaway container): `GET /api/settings` answers
+  401 with no key, with a wrong key, with the right key as
+  `Authorization: Bearer`, and with two `X-Session-API-Key` headers of which
+  one is right; 200 only with the right key in one `X-Session-API-Key`.
+  `GET /api/settings/` (trailing slash) answers 307 to the agent server's
+  internal port. review-control's Canvas check relies on these
+  answers and sends no trailing slash.
+
 Forge pagination, observed credential-free on 2026-09-24:
 
 - GitHub `GET /repos/{owner}/{repo}/issues/{n}/comments?since=...` returns
