@@ -19,6 +19,54 @@ from review_runner import ForgeStatus, contact_error
 from review_runner import Runner, RunStore, limit_error, login_error, usage_limit_error, limit_finish, valid_review, config_error, recovered_head, switched, next_page, abbreviated_review, NOTE_SETTLE
 
 HEAD = 'a' * 40
+
+
+class FakeCanvas:
+    """A stand-in for Canvas's settings read: answers every request with `status` (and `location`
+    for a redirect) after `delay` seconds, and records each request's path and headers. With
+    `trickle` set to (parts, pause), the headers go out as that many extra header lines, one per
+    pause, so the answer makes progress and still completes late. Its body is a marker that must
+    never reach review-control's answer."""
+    BODY = b'{"canvas-body-marker": "never echoed"}'
+
+    def __init__(self, status=401):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.status, self.location, self.delay, self.trickle, self.requests = status, None, 0, None, []
+        fake = self
+        class Answer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                fake.requests.append((self.path, [(k.lower(), v) for k, v in self.headers.items()]))
+                time.sleep(fake.delay)
+                try:
+                    self.send_response(fake.status)
+                    if fake.location:
+                        self.send_header('Location', fake.location)
+                    if fake.trickle:
+                        parts, pause = fake.trickle
+                        self.flush_headers()
+                        for part in range(parts):
+                            time.sleep(pause)
+                            self.wfile.write(f'X-Part: {part}\r\n'.encode())
+                            self.wfile.flush()
+                    self.send_header('Content-Length', str(len(FakeCanvas.BODY)))
+                    self.end_headers()
+                    self.wfile.write(FakeCanvas.BODY)
+                except OSError:
+                    pass  # the caller gave up first (the timeout case)
+            def log_message(self, *args):
+                pass
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Answer)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f'http://127.0.0.1:{self.server.server_port}'
+
+    def credentials(self):
+        """The credential headers of every request Canvas received, in order."""
+        return [[(k, v) for k, v in headers if k in ('x-session-api-key', 'authorization')] for _, headers in self.requests]
+
+    def close(self):
+        self.server.shutdown(); self.server.server_close(); self.thread.join()
 QUOTA = {'items': [{'kind': 'ConversationErrorEvent', 'code': 'ACPPromptError',
                     'detail': 'limit: {"errorKind": "rate_limit"}'}]}
 
@@ -45,10 +93,124 @@ class PolicyTests(unittest.TestCase):
             'REVIEW_SETTINGS_FILE': str(self.root / 'settings'),
             'LOCAL_BACKEND_API_KEY': 'test-key', 'REVIEW_PROFILE': 'codex-astra'})
         self.env.start()
+        self.canvas = FakeCanvas(401)  # a Canvas that checks keys: only the site's key admits
+        self.canvas_env = patch.dict(os.environ, {'OPENHANDS_API': self.canvas.url})
+        self.canvas_env.start()
 
     def tearDown(self):
+        self.canvas_env.stop()
+        self.canvas.close()
         self.env.stop()
         self.temp.cleanup()
+
+    def test_review_control_admits_whom_canvas_admits_and_no_one_else(self):
+        """The closed criterion of the guard: each row is (case, Canvas's answer, the request's
+        credential headers, the site key, whether the API admits, what Canvas must have received)."""
+        import socket
+        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        status_path = '/api/review-control/status'
+        def send(headers, method='GET', path=status_path, body=None):
+            raw = socket.create_connection(('127.0.0.1', server.server_port), timeout=20)
+            try:
+                lines = ''.join(f'{k}: {v}\r\n' for k, v in headers)
+                data = body or b''
+                extra = f'Content-Type: application/json\r\nContent-Length: {len(data)}\r\n' if body is not None else ''
+                raw.sendall(f'{method} {path} HTTP/1.1\r\nHost: x\r\n{lines}{extra}Connection: close\r\n\r\n'.encode('latin-1') + data)
+                answer = b''
+                while chunk := raw.recv(65536):
+                    answer += chunk
+            finally:
+                raw.close()
+            head, _, rest = answer.partition(b'\r\n\r\n')
+            return int(head.split()[1]), rest
+        key, wrong = ('X-Session-API-Key', 'test-key'), ('X-Session-API-Key', 'wrong')
+        bearer = ('Authorization', 'Bearer other-key')
+        rows = [
+            ('the site key, Canvas closed', 401, [key], 'test-key', True, []),
+            ('the site key by Bearer, Canvas closed', 401, [('Authorization', 'Bearer test-key')], 'test-key', True, []),
+            ('no key, Canvas closed', 401, [], 'test-key', False, [[]]),
+            ('a wrong key, Canvas closed', 401, [wrong], 'test-key', False, [[('x-session-api-key', 'wrong')]]),
+            ('no key, Canvas open', 200, [], 'test-key', True, [[]]),
+            ('a wrong key, Canvas open', 200, [wrong], 'test-key', True, [[('x-session-api-key', 'wrong')]]),
+            ('a Bearer token Canvas accepts', 200, [bearer], 'test-key', True, [[('authorization', 'Bearer other-key')]]),
+            ('both headers are passed on as sent', 200, [wrong, bearer], 'test-key', True,
+             [[('x-session-api-key', 'wrong'), ('authorization', 'Bearer other-key')]]),
+            ('Canvas answers 204', 204, [], 'test-key', True, [[]]),
+            ('Canvas answers 403', 403, [wrong], 'test-key', False, [[('x-session-api-key', 'wrong')]]),
+            ('Canvas answers 500', 500, [wrong], 'test-key', False, [[('x-session-api-key', 'wrong')]]),
+            ('the key header twice', 200, [wrong, wrong], 'test-key', False, []),
+            ('the key header twice, other spelling', 200, [wrong, ('x-session-api-key', 'wrong')], 'test-key', False, []),
+            ('Authorization twice', 200, [bearer, bearer], 'test-key', False, []),
+            ('the site key twice still matches first', 401, [key, key], 'test-key', True, []),
+            ('no site key, Canvas open', 200, [], '', True, [[]]),
+            ('no site key, Canvas closed', 401, [wrong], '', False, [[('x-session-api-key', 'wrong')]]),
+            ('other headers stay here', 200, [('Cookie', 'session=1'), ('X-Forwarded-For', '192.0.2.1')], 'test-key', True, [[]]),
+            ('a key folded over two lines', 200, [('X-Session-API-Key', 'wrong\r\n X-Injected: yes')], 'test-key', False, []),
+            ('Authorization folded over two lines', 200, [('Authorization', 'Bearer a\r\n\tb')], 'test-key', False, []),
+        ]
+        try:
+            for case, canvas_status, headers, site_key, admitted, received in rows:
+                with self.subTest(case), patch.dict(os.environ, {'LOCAL_BACKEND_API_KEY': site_key}):
+                    self.canvas.status, self.canvas.requests = canvas_status, []
+                    status, body = send(headers)
+                    self.assertEqual(status, 200 if admitted else 401)
+                    if not admitted:
+                        self.assertEqual(json.loads(body), {'error': 'Authentication required'})
+                    self.assertNotIn(b'canvas-body-marker', body)
+                    self.assertEqual(self.canvas.credentials(), received)
+                    self.assertTrue(all(path == '/api/settings' for path, _ in self.canvas.requests))
+                    if received == [[]]:
+                        self.assertNotIn('cookie', dict(self.canvas.requests[0][1]))
+                        self.assertNotIn('x-forwarded-for', dict(self.canvas.requests[0][1]))
+            # every endpoint takes the same decision: the settings read and write and the connection test
+            self.canvas.status = 401
+            for method, path, body in [('GET', '/api/review-control/settings', None),
+                                       ('PUT', '/api/review-control/settings', b'{}'),
+                                       ('POST', '/api/review-control/test-provider', b'{"provider": "acp:codex"}')]:
+                with self.subTest(endpoint=(method, path)), patch('review_control.discovery') as discovery:
+                    status, answer = send([wrong], method, path, body)
+                    self.assertEqual(status, 401)
+                    discovery.assert_not_called()
+            # a redirect is refused and not followed
+            target = FakeCanvas(200)
+            try:
+                self.canvas.status, self.canvas.location, self.canvas.requests = 302, target.url + '/api/settings', []
+                self.assertEqual(send([wrong])[0], 401)
+                self.assertEqual(target.requests, [], 'the redirect was not followed')
+            finally:
+                target.close(); self.canvas.location = None
+            # a Canvas that does not answer in time, or not at all, refuses
+            self.canvas.status = 200
+            with patch.object(review_control, 'CANVAS_CHECK_SECONDS', 0.2):
+                self.canvas.delay = 1
+                try:
+                    self.assertEqual(send([wrong])[0], 401)
+                finally:
+                    self.canvas.delay = 0
+                # an answer that keeps making progress, each part well within the per-read timeout,
+                # but completes its headers only after the deadline: refused, at the deadline
+                self.canvas.trickle = (8, 0.15)
+                try:
+                    started = time.monotonic()
+                    self.assertEqual(send([wrong])[0], 401)
+                    self.assertLess(time.monotonic() - started, 0.2 + 0.6, 'the answer came at the deadline, not when Canvas finished')
+                    self.canvas.trickle = (2, 0.05)  # the same answer complete within the deadline admits
+                    self.assertEqual(send([wrong])[0], 200)
+                finally:
+                    self.canvas.trickle = None
+            closed = socket.socket(); closed.bind(('127.0.0.1', 0)); port = closed.getsockname()[1]; closed.close()
+            for base in [f'http://127.0.0.1:{port}', 'not a url', 'http://example.invalid:port']:
+                with self.subTest(base=base), patch.dict(os.environ, {'OPENHANDS_API': base}):
+                    self.assertEqual(send([wrong])[0], 401)
+            # the base may end in a slash; a proxy in the environment is not used
+            # (the bypass lists are cleared, so only the explicit proxy disabling keeps this request direct)
+            with patch.dict(os.environ, {'OPENHANDS_API': self.canvas.url + '/', 'HTTP_PROXY': f'http://127.0.0.1:{port}',
+                                         'http_proxy': f'http://127.0.0.1:{port}', 'NO_PROXY': '', 'no_proxy': ''}):
+                self.canvas.requests = []
+                self.assertEqual(send([wrong])[0], 200)
+                self.assertEqual([path for path, _ in self.canvas.requests], ['/api/settings'])
+        finally: server.shutdown(); server.server_close(); thread.join()
 
     def test_persist_and_revision(self):
         settings = review_policy.read_settings()
@@ -613,7 +775,9 @@ class ForgeStatusTests(unittest.TestCase):
             self.assertFalse(forges['webhooks']['stale'], 'a receiver without a schedule is never stale')
             for name in ('broken', 'shape'):
                 self.assertEqual((forges[name]['ok'], forges[name]['error']), (False, 'status file unreadable'))
-            with patch.dict(os.environ, {'REVIEW_RUNS_DIR': temp, 'LOCAL_BACKEND_API_KEY': 'test-key'}):
+            canvas = FakeCanvas(401)
+            self.addCleanup(canvas.close)
+            with patch.dict(os.environ, {'REVIEW_RUNS_DIR': temp, 'LOCAL_BACKEND_API_KEY': 'test-key', 'OPENHANDS_API': canvas.url}):
                 server = LocalHTTPServer(('127.0.0.1', 0), Handler)
                 thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
                 url = f'http://127.0.0.1:{server.server_port}/api/review-control/status'

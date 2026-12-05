@@ -342,10 +342,20 @@ Canvas image unchanged during this installation.
    }
    ```
 
-   Preserve the client's `X-Session-API-Key`/Bearer header. The API validates
-   the existing Canvas key itself. Do not expose an unauthenticated settings
-   endpoint or add wildcard CORS. Remote Canvas backends must use this proxy
-   origin for the app to reach the API.
+   Preserve the client's `X-Session-API-Key`/Bearer header. The API admits
+   exactly whom Canvas admits: the site's `LOCAL_BACKEND_API_KEY` at once, and
+   otherwise the request's own `X-Session-API-Key` and `Authorization` headers
+   (each at most once and on one line, nothing else) are sent to Canvas's `GET /api/settings`
+   at `OPENHANDS_API`, and only a 2xx answer admits; any other status, a
+   redirect, no complete answer (status and headers) within 5 seconds of the
+   start of the check, or no answer at all is a 401. A Canvas that
+   checks session keys therefore keeps this API closed to everyone without
+   one, and a Canvas that does not (its image sets `OH_SESSION_API_KEYS_0` only
+   when it generates the key itself, so a site that sets
+   `LOCAL_BACKEND_API_KEY` runs without one) leaves this page as open as the
+   rest of Canvas, which only its network then protects. Do not expose the
+   settings endpoint another way or add wildcard CORS. Remote Canvas backends
+   must use this proxy origin for the app to reach the API.
 4. Validate and reload the proxy, restart the two idle reviewer services once
    to load the new code, and verify they stay active.
 5. Make `auto-reviews/` available inside the Agent Server container through an
