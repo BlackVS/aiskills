@@ -40,6 +40,28 @@ class DiscoveryTests(unittest.TestCase):
             (second / 'environ').write_bytes(b'OH_SECRET_KEY=two')
             with self.assertRaises(ValueError): server_environment(root)
 
+    def test_stores_take_the_cipher_from_the_server_configuration_of_either_sdk(self):
+        # SDK < 1.66 has get_default_config; SDK 1.66 (agent-canvas 1.48.0) has only load_config
+        import sys
+        from types import ModuleType, SimpleNamespace
+        from canvas_discovery import stores
+        settings = SimpleNamespace(cipher=object())
+        persistence = ModuleType('openhands.agent_server.persistence')
+        persistence.get_provider_connections_store = lambda: 'connections'
+        persistence.get_llm_profile_store = lambda: 'profiles'
+        for shape in ('get_default_config', 'load_config', 'both'):
+            config = ModuleType('openhands.agent_server.config')
+            if shape in ('get_default_config', 'both'):
+                config.get_default_config = lambda: settings
+            if shape in ('load_config', 'both'):
+                config.load_config = (lambda: self.fail('load_config used where get_default_config exists')) if shape == 'both' else (lambda: settings)
+            modules = {'openhands.agent_server.config': config, 'openhands.agent_server.persistence': persistence}
+            with self.subTest(shape=shape), patch.dict(sys.modules, modules):
+                self.assertEqual(stores(), (settings.cipher, 'connections', 'profiles'))
+        config = ModuleType('openhands.agent_server.config')  # neither: the helper fails, never runs without the cipher
+        with patch.dict(sys.modules, {'openhands.agent_server.config': config, 'openhands.agent_server.persistence': persistence}):
+            self.assertRaises(ImportError, stores)
+
     def test_acp_config_and_legacy_model_lists(self):
         self.assertEqual(session_models({'configOptions': [{'id': 'model', 'options': [
             {'value': 'one', 'name': 'One'}, {'name': 'Group', 'options': [{'value': 'two', 'name': 'Two'}]}]}]}),

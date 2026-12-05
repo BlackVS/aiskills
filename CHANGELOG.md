@@ -9,6 +9,17 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Fixed
+
+- hands: the Auto Reviews settings page works again on agent-canvas 1.48.0
+  (OpenHands SDK 1.66). The review settings helper read the server's
+  configuration through `get_default_config`, which SDK 1.66 removed, so
+  every helper action failed with "Discovery failed": the page listed no
+  providers and could not save. It now uses `load_config` where
+  `get_default_config` is gone. Reviews themselves were not affected: they
+  start saved profiles by name. Deploy `canvas_discovery.py`
+  (`consumers/openhands-review-hook/UPDATING.md`, row Unreleased).
+
 ## [1.50.1] - 2026-12-04
 
 verify-delivery and forge-gates read a forge answer that is not of the shape
