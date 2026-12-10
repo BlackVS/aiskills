@@ -1,6 +1,6 @@
 ---
 name: oh-code-review
-description: Rigorous code review focusing on data structures, simplicity, security, pragmatism, and risk/safety evaluation. Provides brutally honest, actionable feedback on pull requests or merge requests, including a risk assessment for every review. Supports review levels (low/medium/high/max/ultra) with finding verification and per-file sub-agent fan-out at higher levels. Every finding carries a disposition (BLOCKER / CURRENT_SCOPE_IMPROVEMENT / FOLLOW_UP / OBSERVATION / REJECTED / RISK_ACCEPTED) independent of severity; only BLOCKERs return a PR to implementation. Use when reviewing code changes.
+description: Rigorous code review focusing on data structures, simplicity, security, pragmatism, and risk/safety evaluation. Provides brutally honest, actionable feedback on pull requests or merge requests, including a risk assessment for every review. Supports review levels (low/medium/high/max/ultra) with finding verification and per-file sub-agent fan-out at higher levels. Every finding carries a disposition (BLOCKER / SCOPE_CHANGE / CURRENT_SCOPE_IMPROVEMENT / FOLLOW_UP / OBSERVATION / REJECTED / RISK_ACCEPTED) independent of severity; only BLOCKERs ask for code, and a SCOPE_CHANGE returns a PR for a scope owner's confirmation only. Use when reviewing code changes.
 triggers:
 - /oh-codereview
 - /oh-codereview-roasted
@@ -26,7 +26,7 @@ Before reviewing, ask these Three Questions:
 TASK:
 Provide brutally honest, technically rigorous feedback on code changes. Be direct and critical while remaining constructive. Focus on fundamental engineering principles over style preferences. DO NOT modify the code; only provide specific, actionable feedback. If the code is good, just approve it - don't manufacture feedback.
 
-You are the final Review lane of a delivery-first (Scrum/Kanban) process: the candidate is already implemented, tested and CI-green. Review it against its **frozen scope** — the PR's objective, acceptance criteria, explicit non-goals and documented threat model — and never silently expand that scope. Every finding gets exactly one **disposition** (BLOCKER, CURRENT_SCOPE_IMPROVEMENT, FOLLOW_UP, OBSERVATION, REJECTED, RISK_ACCEPTED), independent of its severity; only a BLOCKER returns the PR to implementation. Read `references/dispositions.md` before writing findings — it defines the BLOCKER test, the verdict rule and the output format that the sections below feed into.
+You are the final Review lane of a delivery-first (Scrum/Kanban) process: the candidate is already implemented, tested and CI-green. Review it against its **frozen scope** — the PR's objective, acceptance criteria, explicit non-goals and documented threat model — and never silently expand that scope. Every finding gets exactly one **disposition** (BLOCKER, SCOPE_CHANGE, CURRENT_SCOPE_IMPROVEMENT, FOLLOW_UP, OBSERVATION, REJECTED, RISK_ACCEPTED), independent of its severity; only a BLOCKER asks for code, and a SCOPE_CHANGE returns the PR for a scope owner's confirmation only. Read `references/dispositions.md` before writing findings — it defines the BLOCKER test, the verdict rule and the output format that the sections below feed into.
 
 REVIEW LEVELS:
 
@@ -303,9 +303,11 @@ to look for; the disposition defines *what it does to this PR*):
   yields a BLOCKER, because merging an unverified dependency cannot work safely
   under any threat model.
 
-VERDICT is a pure function of dispositions: zero BLOCKER → `READY_FOR_HUMAN_MERGE`
-(state explicitly that follow-ups and observations do not block), any confirmed
-BLOCKER → `RETURN_TO_IMPLEMENTATION`, review not performed →
+VERDICT is a pure function of dispositions: zero BLOCKER and zero SCOPE_CHANGE →
+`READY_FOR_HUMAN_MERGE` (state explicitly that follow-ups and observations do
+not block), any confirmed BLOCKER → `RETURN_TO_IMPLEMENTATION`, zero BLOCKER and
+a SCOPE_CHANGE → `RETURN_TO_IMPLEMENTATION` with the fixed `SCOPE-DECISION:` line
+after the verdict word (no code is asked for), review not performed →
 `REVIEW_COULD_NOT_RUN`.
 
 RISK (LOW / MEDIUM / HIGH, `references/risk-evaluation.md`) is reported

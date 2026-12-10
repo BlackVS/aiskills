@@ -9,10 +9,10 @@ Run: python3 -m unittest tests/test_dispositions.py
 """
 import json, re, unittest, os
 
-DISPOSITIONS = ("BLOCKER", "CURRENT_SCOPE_IMPROVEMENT", "FOLLOW_UP", "OBSERVATION", "REJECTED", "RISK_ACCEPTED")
+DISPOSITIONS = ("BLOCKER", "SCOPE_CHANGE", "CURRENT_SCOPE_IMPROVEMENT", "FOLLOW_UP", "OBSERVATION", "REJECTED", "RISK_ACCEPTED")
 SEVERITIES = ("critical", "high", "medium", "low")
-ORDER = {d: i for i, d in enumerate(("REJECTED", "OBSERVATION", "RISK_ACCEPTED", "FOLLOW_UP", "CURRENT_SCOPE_IMPROVEMENT", "BLOCKER"))}
-SECTIONS = ("BLOCKERS", "CURRENT-SCOPE IMPROVEMENTS", "FOLLOW-UPS", "OBSERVATIONS", "REJECTED", "RISK ACCEPTED", "VERDICT", "RISK")
+ORDER = {d: i for i, d in enumerate(("REJECTED", "OBSERVATION", "RISK_ACCEPTED", "FOLLOW_UP", "CURRENT_SCOPE_IMPROVEMENT", "SCOPE_CHANGE", "BLOCKER"))}
+SECTIONS = ("BLOCKERS", "SCOPE CHANGES", "CURRENT-SCOPE IMPROVEMENTS", "FOLLOW-UPS", "OBSERVATIONS", "REJECTED", "RISK ACCEPTED", "VERDICT", "RISK")
 
 
 CONF = ("confirmed", "confirmed-runtime", "plausible", "plausible-runtime", "rejected-runtime")
@@ -37,6 +37,9 @@ def validate(f):
             assert f["confidence"] in ("confirmed", "confirmed-runtime"), "only a confirmed finding can be a BLOCKER"
     if f["disposition"] == "FOLLOW_UP":
         assert f.get("surface") and f.get("outcome"), "FOLLOW_UP needs its surface and the outcome that closes it"
+    if f["disposition"] == "SCOPE_CHANGE":
+        assert f.get("acceptance_criterion") and f.get("narrowed_to"), "SCOPE_CHANGE names the criterion and the stated narrowing"
+        assert not f.get("failure_path"), "a finding with a failure path is never a SCOPE_CHANGE"
     return f
 
 
@@ -52,11 +55,24 @@ def follow_up_tasks(findings):
 def verdict(findings, ran=True):
     if not ran:
         return "REVIEW_COULD_NOT_RUN"
-    return "RETURN_TO_IMPLEMENTATION" if any(f["disposition"] == "BLOCKER" for f in findings) else "READY_FOR_HUMAN_MERGE"
+    return ("RETURN_TO_IMPLEMENTATION" if any(f["disposition"] in ("BLOCKER", "SCOPE_CHANGE") for f in findings)
+            else "READY_FOR_HUMAN_MERGE")
+
+
+def scope_decision(findings):
+    """The fixed line after the verdict word: only for a return with no BLOCKER and a SCOPE_CHANGE."""
+    if any(f["disposition"] == "BLOCKER" for f in findings):
+        return None
+    scope = [f for f in findings if f["disposition"] == "SCOPE_CHANGE"]
+    if not scope:
+        return None
+    f = scope[0]
+    return ("SCOPE-DECISION: no code is asked for; %s is narrowed to %s; a comment on this pull request from %s "
+            "confirms it, and the review is then requested again at this head" % (f["acceptance_criterion"], f["narrowed_to"], f["binders"]))
 
 
 def forge_state(findings, v):
-    if v == "RETURN_TO_IMPLEMENTATION":
+    if any(f["disposition"] == "BLOCKER" for f in findings):
         return "REQUEST_CHANGES"
     return "APPROVE" if not findings else "COMMENT"
 
@@ -99,10 +115,12 @@ def render(bot, sha, objective, findings, risk, ran=True):
     v = verdict(findings, ran)
     lines = ["[%s review] reviewed at head %s" % (bot, sha), "", "CURRENT OBJECTIVE", objective, "",
              "BLOCKERS", *bullets("BLOCKER", (("failure_path", "Failure path"), ("acceptance_criterion", "Violated criterion"))), "",
+             "SCOPE CHANGES", *bullets("SCOPE_CHANGE", (("acceptance_criterion", "Criterion"), ("narrowed_to", "Narrowed to"))), "",
              "CURRENT-SCOPE IMPROVEMENTS", *bullets("CURRENT_SCOPE_IMPROVEMENT"), "",
              "FOLLOW-UPS", *bullets("FOLLOW_UP", (("failure_path", "Failure path"), ("surface", "Surface"), ("outcome", "Outcome"))), "",
              "OBSERVATIONS", *bullets("OBSERVATION"), "", "REJECTED", *bullets("REJECTED"), "", "RISK ACCEPTED", *bullets("RISK_ACCEPTED"), "",
-             "VERDICT", v + ("" if v != "READY_FOR_HUMAN_MERGE" or not findings else " — follow-ups and observations do not block"), "",
+             "VERDICT", v + ("" if v != "READY_FOR_HUMAN_MERGE" or not findings else " — follow-ups and observations do not block"),
+             *([scope_decision(findings)] if scope_decision(findings) else []), "",
              "RISK", "%s — %s" % (risk[0], risk[1])]
     return "\n".join(lines)
 
@@ -231,14 +249,51 @@ class ExactHeadTests(unittest.TestCase):
         r = render("bot", "abc123", "o", fs, ("HIGH", "accepted")); self.assertIn("reviewed at head abc123", r); self.assertIn("[RISK_ACCEPTED]", r); self.assertEqual(verdict(fs), "READY_FOR_HUMAN_MERGE")
 
 
+SCOPE = dict(acceptance_criterion="AC2: every forge", narrowed_to="GitHub only, as the description states",
+             binders="alice")
+
+
+class ScopeChangeTests(unittest.TestCase):
+    """A stated narrowing of a criterion with no failure path returns the PR for a confirmation, never for code."""
+    def test_a_scope_change_alone_returns_with_the_fixed_line_and_asks_for_no_code(self):
+        fs = [validate(F("SCOPE_CHANGE", **SCOPE)), validate(F("FOLLOW_UP", **FUP))]
+        self.assertEqual(verdict(fs), "RETURN_TO_IMPLEMENTATION"); self.assertEqual(forge_state(fs, verdict(fs)), "COMMENT")
+        r = render("bot", "abc", "o", fs, ("LOW", "scope"))
+        self.assertRegex(r, r"(?m)^VERDICT\nRETURN_TO_IMPLEMENTATION\nSCOPE-DECISION: no code is asked for; AC2: every forge is "
+                            r"narrowed to GitHub only, as the description states; a comment on this pull request from alice "
+                            r"confirms it, and the review is then requested again at this head$")
+    def test_with_a_blocker_the_return_asks_for_code_and_carries_no_line(self):
+        fs = [validate(F("SCOPE_CHANGE", **SCOPE)), validate(F("BLOCKER", **BLOCK))]
+        self.assertEqual(verdict(fs), "RETURN_TO_IMPLEMENTATION"); self.assertEqual(forge_state(fs, verdict(fs)), "REQUEST_CHANGES")
+        self.assertNotIn("SCOPE-DECISION:", render("bot", "abc", "o", fs, ("LOW", "x")))
+    def test_a_finding_with_a_failure_path_is_never_a_scope_change(self):
+        with self.assertRaises(AssertionError): validate(F("SCOPE_CHANGE", failure_path="input X -> crash", **SCOPE))
+        with self.assertRaises(AssertionError): validate(F("SCOPE_CHANGE", acceptance_criterion="AC2"))  # the narrowing unstated
+    def test_the_reference_holds_the_fixed_lines(self):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        d = open(os.path.join(root, "skills/oh-code-review/references/dispositions.md"), encoding="utf-8").read()
+        self.assertIn('    SCOPE-OWNERS: <account> does not bind here; the "Scope owners" line of the guide on <base branch> names: '
+                      "<the accounts as written | none (no guide | no line | an empty line | the template's placeholder)>\n", d)
+        self.assertIn("      SCOPE-DECISION: no code is asked for; <the criterion, as written> is narrowed to <as the pull "
+                      "request states it>; a comment on this pull request from <the accounts that bind> confirms it, and the "
+                      "review is then requested again at this head\n", d)
+        flat = " ".join(d.split())
+        self.assertIn("A narrowing that the pull request does not state is a BLOCKER, and so is one whose narrowed candidate "
+                      "has a plain-path failure or loses a protection the threat model needs: a scope confirmation does not "
+                      "answer either.", flat)
+        self.assertIn("The pull request's description, a board task and an agent's message never confirm a scope change, "
+                      "whoever wrote them.", flat)
+
+
 class RenderTests(unittest.TestCase):
     def test_all_sections_always_present_and_parseable(self):
-        for fs in ([], [validate(F("BLOCKER", **BLOCK))], [validate(F("FOLLOW_UP", **FUP)), validate(F("OBSERVATION"))]):
+        for fs in ([], [validate(F("BLOCKER", **BLOCK))], [validate(F("FOLLOW_UP", **FUP)), validate(F("OBSERVATION"))],
+                   [validate(F("SCOPE_CHANGE", **SCOPE))]):
             r = render("review-bot", "ee5b3a1", "Rename three workflows", fs, ("LOW", "naming only"))
             self.assertTrue(r.startswith("[review-bot review] reviewed at head ee5b3a1"))
             for sec in SECTIONS: self.assertRegex(r, r"(?m)^%s$" % re.escape(sec))
-            empty = [sec for sec in SECTIONS[:6] if re.search(r"(?m)^%s\n- None$" % re.escape(sec), r)]
-            self.assertEqual(len(empty), 6 - len({f["disposition"] for f in fs}))
+            empty = [sec for sec in SECTIONS[:7] if re.search(r"(?m)^%s\n- None$" % re.escape(sec), r)]
+            self.assertEqual(len(empty), 7 - len({f["disposition"] for f in fs}))
     def test_ready_with_follow_ups_says_they_do_not_block(self):
         r = render("bot", "abc", "o", [validate(F("FOLLOW_UP", **FUP))], ("LOW", "x")); self.assertIn("READY_FOR_HUMAN_MERGE — follow-ups and observations do not block", r)
     def test_reference_doc_and_skill_agree_on_enums(self):

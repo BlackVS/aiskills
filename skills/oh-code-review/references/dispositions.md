@@ -11,11 +11,12 @@ acceptance criteria, explicit non-goals, documented threat model — and must no
 silently expand that scope. Findings are hypotheses until they carry a concrete
 failure path.
 
-## The six dispositions (exactly one per finding)
+## The seven dispositions (exactly one per finding)
 
 | Disposition | Meaning | Effect on this PR |
 | --- | --- | --- |
-| `BLOCKER` | Concrete, reproducible failure of a **named current acceptance criterion**, fixable without materially expanding the frozen scope, and the candidate does not work or cannot work safely under the documented threat model while it stands. | The only disposition that returns the PR to implementation. |
+| `BLOCKER` | Concrete, reproducible failure of a **named current acceptance criterion**, fixable without materially expanding the frozen scope, and the candidate does not work or cannot work safely under the documented threat model while it stands. | The only disposition that asks for code: it returns the PR to implementation. |
+| `SCOPE_CHANGE` | The candidate leaves out or narrows what a named acceptance criterion asks; the pull request states the narrowing, and no comment from an account that binds (Repeat reviews) confirms it. What the candidate does has no failure path, and without the omitted part it still works safely under the threat model. | No code is asked for. With no BLOCKER, the verdict is RETURN_TO_IMPLEMENTATION with a `SCOPE-DECISION:` line; a confirmation from a binding account, as a comment on the pull request, makes the narrowed criterion the frozen scope for the next review. |
 | `CURRENT_SCOPE_IMPROVEMENT` | Small useful change related to the objective, not required for acceptance. | None, unless the owner explicitly promotes it. After the candidate is frozen it normally becomes a FOLLOW_UP. |
 | `FOLLOW_UP` | Valid issue outside the current acceptance criteria. Must name its **surface** (the component or contract a reviewer reads as a whole) and the **outcome** that closes it. | None. Goes into the follow-up task for its surface (see "Follow-ups are grouped per surface"). Never implementation advice for this PR. |
 | `OBSERVATION` | Useful context, no concrete required change. | None. |
@@ -120,7 +121,12 @@ base branch, never the pull request's head, so a pull request cannot name its
 own author. Without either, it does not bind, and the review says so in an
 OBSERVATION of one line in a fixed form that names the remedy:
 
-    SCOPE-OWNERS: <account> does not bind here; name scope owners in the "Scope owners" line of the guide on the base branch
+    SCOPE-OWNERS: <account> does not bind here; the "Scope owners" line of the guide on <base branch> names: <the accounts as written | none (no guide | no line | an empty line | the template's placeholder)>
+
+On GitHub the line adds ", and <account> is not the repository's OWNER" before
+the semicolon. A confirmation stands only as a comment on the pull request. The
+pull request's description, a board task and an agent's message never confirm a
+scope change, whoever wrote them.
 
 No agent's account is named there by default, since an agent whose disposition
 binds would accept its own risks; naming one is the owner's own decision.
@@ -241,9 +247,17 @@ acceptance criterion.
 
 ## Verdict — a pure function of dispositions
 
-- Zero `BLOCKER` → `READY_FOR_HUMAN_MERGE`, even when FOLLOW_UP, OBSERVATION or
-  CURRENT_SCOPE_IMPROVEMENT items exist.
+- Zero `BLOCKER` and zero `SCOPE_CHANGE` → `READY_FOR_HUMAN_MERGE`, even when
+  FOLLOW_UP, OBSERVATION or CURRENT_SCOPE_IMPROVEMENT items exist.
 - One or more confirmed `BLOCKER` → `RETURN_TO_IMPLEMENTATION`.
+- Zero `BLOCKER` and one or more `SCOPE_CHANGE` → `RETURN_TO_IMPLEMENTATION`,
+  and the line after the verdict word is, in a fixed form:
+
+      SCOPE-DECISION: no code is asked for; <the criterion, as written> is narrowed to <as the pull request states it>; a comment on this pull request from <the accounts that bind> confirms it, and the review is then requested again at this head
+
+  A narrowing that the pull request does not state is a BLOCKER, and so is one
+  whose narrowed candidate has a plain-path failure or loses a protection the
+  threat model needs: a scope confirmation does not answer either.
 - Review could not be performed → `REVIEW_COULD_NOT_RUN`.
 
 The risk rating (LOW / MEDIUM / HIGH) informs the human merge decision — HIGH may
@@ -263,10 +277,10 @@ invalidate the review of the reviewed head.
 ```json
 {"file": "path/to/file", "line": 123,
  "severity": "critical|high|medium|low",
- "disposition": "BLOCKER|CURRENT_SCOPE_IMPROVEMENT|FOLLOW_UP|OBSERVATION|REJECTED|RISK_ACCEPTED",
+ "disposition": "BLOCKER|SCOPE_CHANGE|CURRENT_SCOPE_IMPROVEMENT|FOLLOW_UP|OBSERVATION|REJECTED|RISK_ACCEPTED",
  "summary": "<one sentence>",
  "failure_path": "<plain: | compound, <n> faults:> <concrete state/input -> observed failure>, or null",
- "acceptance_criterion": "<the named criterion a BLOCKER violates, else null>",
+ "acceptance_criterion": "<the named criterion a BLOCKER violates or a SCOPE_CHANGE narrows, else null>",
  "surface": "<the component/contract a reviewer reads as a whole, required for FOLLOW_UP>",
  "outcome": "<the complete, verifiable result that closes it, required for FOLLOW_UP>",
  "confidence": "confirmed|confirmed-runtime|plausible|plausible-runtime|rejected-runtime",
@@ -298,6 +312,12 @@ BLOCKERS
   Failure path: <specific input/state -> failure>
   Violated criterion: <named acceptance criterion>
 
+SCOPE CHANGES
+- None
+- [SCOPE_CHANGE] [CONFIRMED] <summary>
+  Criterion: <the named acceptance criterion, as written>
+  Narrowed to: <the narrowing, as the pull request states it, and where>
+
 CURRENT-SCOPE IMPROVEMENTS
 - [CURRENT_SCOPE_IMPROVEMENT] <summary> (file:line)
 
@@ -318,6 +338,7 @@ RISK ACCEPTED
 
 VERDICT
 READY_FOR_HUMAN_MERGE | RETURN_TO_IMPLEMENTATION | REVIEW_COULD_NOT_RUN
+SCOPE-DECISION: <only for a return with no BLOCKER and a SCOPE_CHANGE, the fixed line above>
 <one line: why; if READY with follow-ups, say the follow-ups do not block>
 
 RISK

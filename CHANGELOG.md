@@ -9,6 +9,34 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Added
+
+- oh-code-review: a review that asks for no code has its own state. A
+  finding that the candidate leaves out or narrows what a named criterion
+  asks, where the pull request states the narrowing and no account whose
+  disposition binds has confirmed it, takes the new disposition
+  `SCOPE_CHANGE` instead of `BLOCKER`. With no BLOCKER the verdict stays
+  `RETURN_TO_IMPLEMENTATION` (the deployed reviewer reads no other word),
+  and the line after it is the fixed `SCOPE-DECISION:` line: no code is
+  asked for, which accounts can confirm, and that the confirmation is a
+  comment on the pull request. A narrowing the pull request does not state,
+  or one that leaves a plain-path failure or loses a protection the threat
+  model needs, stays a BLOCKER. The fixed `SCOPE-OWNERS:` line now names
+  what the guide's "Scope owners" line holds, or why it names none, so it no
+  longer reads as if no account were named. The review-gates block and the
+  external-review-labels reference say where a disposition binds and what
+  to do when a review asks for no code.
+- forge-gates: `gates` answers `scope_decision`, exit 6, for a head whose
+  review returned it for a scope change only. It ranks above `pending` and
+  below every failure but the draft. `request-review` allows a repeat
+  request at a reviewed head once any comment after that review comes from
+  an account whose disposition binds (the repository's OWNER on GitHub, or
+  an account the "Scope owners" line of the guide on the base branch names),
+  unless the review is READY; `allowed_by` names the comment. Its refusals
+  name the way out: who binds, what the guide's line holds, and the account
+  of a later comment that does not bind. `merge-check` and verify-delivery
+  read such a review as not READY, as before.
+
 ## [1.50.3] - 2026-12-05
 
 One fix for hands sites: the Auto Reviews page admits whoever Canvas admits,

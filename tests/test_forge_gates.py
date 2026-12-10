@@ -1239,6 +1239,319 @@ def with_line(body, line, before="\nRISK\nLOW\n"):
     return body + line + "\n" if body.endswith(before) else body + "\n" + line + "\n"
 
 
+SCOPE_LINE = ("SCOPE-DECISION: no code is asked for; criterion 2 (every forge) is narrowed to GitHub only, as the pull "
+              "request states it; a comment on this pull request from alice confirms it, and the review is then "
+              "requested again at this head")
+
+
+def scope_review(sha, line=SCOPE_LINE):
+    """A review that returns the pull request for a scope change only: no BLOCKER, the fixed line after the verdict."""
+    return review("example-bot", sha, "RETURN_TO_IMPLEMENTATION").replace(
+        "RETURN_TO_IMPLEMENTATION\n", f"RETURN_TO_IMPLEMENTATION\n{line}\n")
+
+
+class RepeatRequest:
+    """request-review at a head that has a review (task 01a25ff8, criterion 1): a failure comment of
+    the reviewer, or any comment after the review from an account whose disposition binds, opens a
+    repeat request unless the review is READY; nothing else does, and each refusal names the way
+    out. Every case here that allows fails on 1.50.3, which allowed only after a failure comment."""
+
+    def returned(self, verdict="RETURN_TO_IMPLEMENTATION", minutes=-10):
+        """The external review of the head, the latest one."""
+        return self.comment(review("example-bot", HEAD, verdict) if verdict else scope_review(HEAD), minutes=minutes)
+
+    def say(self, author, minutes, body="I confirm the narrowed criterion 2.", association="COLLABORATOR"):
+        return self.comment(body, author=author, minutes=minutes, association=association)
+
+    def head_review_check(self, doc):
+        return next(c for c in doc["checks"] if c["name"] == "head_review")
+
+    def binders(self, names):
+        return ("the repository's OWNER or " if self.forge == "github" else "") + \
+            f"an account the Scope owners line on main names: {names}"
+
+    def not_binding(self, author, url, names):
+        return (f"the newest comment after the review of this head, by {author} ({url}), does not bind: {author} is not "
+                + ("the repository's OWNER and not " if self.forge == "github" else "")
+                + f"named in the Scope owners line of the guide on main, which names: {names}")
+
+    def none_asks(self, names):
+        return ("a review of this head exists, and no newer comment asks for another: neither a failure comment of the "
+                f"reviewer nor a comment from an account that binds ({self.binders(names)}). Read the review. Where it "
+                "asks for no code, a scope owner answers on the pull request and the request is made again; never push "
+                "a commit only to move the head")
+
+    def assert_allowed(self, by, basis):
+        code, doc = self.request()
+        self.assertEqual((code, doc["outcome"]), (0, "review_found"), json.dumps(doc, indent=1))
+        check = self.head_review_check(doc)
+        self.assertEqual(check["allowed_by"], {"url": self.url(by), "author": by["author"]["username"]
+                                               if self.forge == "gitlab" else by["user"]["login"], "basis": basis})
+        self.assertEqual(check["review_after"], by["created_at"])
+        self.assertEqual(doc["polls"], 2, "the review from before the request is no answer")
+        self.assertEqual(len(self.writes()), 1)
+        self.assertIn(f"a repeat request, allowed by {check['allowed_by']['author']} ({basis}) at {self.url(by)}",
+                      self.stderr_of(doc))
+        return doc
+
+    def url(self, c):
+        return self.PR[self.forge] + (f"#note_{c['id']}" if self.forge == "gitlab" else f"#issuecomment-{c['id']}")
+
+    def assert_head_refused(self, detail):
+        doc = self.assert_refused("head_review")
+        self.assertEqual(self.head_review_check(doc)["detail"], detail)
+        return doc
+
+    NAMED = "on main"
+
+    # ---- the cells that allow
+    def test_a_named_account_after_a_return_opens_a_repeat_request(self):
+        self.guide("Scope owners: alice, planner-bot\n")
+        self.returned()
+        by = self.say("alice", -5)
+        self.assert_allowed(by, "named in the Scope owners line on main")
+
+    def test_a_name_that_differs_only_in_case_is_the_same_account(self):
+        self.guide("Scope owners: Alice\n")
+        self.returned()
+        self.assert_allowed(self.say("aLICE", -5), "named in the Scope owners line on main")
+
+    def test_a_binding_comment_followed_by_a_non_binding_one_still_opens_it(self):
+        self.guide("Scope owners: alice\n")
+        self.returned()
+        by = self.say("alice", -6)
+        self.say("author", -4, body="Done, thanks.", association="MEMBER")
+        self.assert_allowed(by, "named in the Scope owners line on main")
+
+    def test_the_newest_binding_comment_is_the_cutoff(self):
+        self.guide("Scope owners: alice, planner-bot\n")
+        self.returned()
+        self.say("alice", -7)
+        by = self.say("planner-bot", -3)
+        self.say("author", -2, body="noted", association="MEMBER")
+        self.assert_allowed(by, "named in the Scope owners line on main")
+
+    def test_after_a_scope_decision(self):
+        self.guide("Scope owners: alice\n")
+        self.returned(None)
+        self.assert_allowed(self.say("alice", -5), "named in the Scope owners line on main")
+
+    def test_after_a_review_that_could_not_run(self):
+        self.guide("Scope owners: alice\n")
+        self.returned("REVIEW_COULD_NOT_RUN")
+        self.assert_allowed(self.say("alice", -5), "named in the Scope owners line on main")
+
+    def test_a_failure_and_a_binding_comment_the_newer_one_is_the_cutoff(self):
+        self.guide("Scope owners: alice\n")
+        self.returned()
+        self.say("alice", -7)
+        failure = self.comment(f"⚠️ The external review could not run for {HEAD[:7]}.", minutes=-3)
+        self.labels.append(self.labels[0] | {"created_at": stamp(0)})
+        code, doc = self.request()
+        self.assertEqual(code, 0, json.dumps(doc, indent=1))
+        check = self.head_review_check(doc)
+        self.assertEqual((check["review_after"], check["failure_url"]), (failure["created_at"], self.url(failure)))
+        self.assertNotIn("allowed_by", check)
+
+    def test_the_sequence_review_binding_comment_request_review_then_no_second_request(self):
+        self.guide("Scope owners: alice\n")
+        self.returned()
+        self.say("alice", -5)
+        self.clock.steps = [lambda: self.comment(review("example-bot", HEAD, "RETURN_TO_IMPLEMENTATION"), minutes=3)]
+        code, doc = self.request()
+        self.assertEqual((code, doc["review"]["verdict"]), (0, "RETURN_TO_IMPLEMENTATION"), json.dumps(doc, indent=1))
+        self.fake.requests.clear()
+        self.clock.steps, self.clock.sleeps = [], []
+        self.assert_head_refused(self.none_asks("alice"))
+
+    # ---- the cells that refuse, each with its nearest cheating input
+    def test_no_comment_after_the_review_names_the_ways_out(self):
+        self.guide("Scope owners: alice, planner-bot\n")
+        self.returned()
+        self.assert_head_refused(self.none_asks("alice, planner-bot"))
+
+    def test_a_ready_review_is_not_asked_again_whoever_writes(self):
+        self.guide("Scope owners: alice\n")
+        self.returned("READY_FOR_HUMAN_MERGE")
+        self.say("alice", -5)
+        self.assert_head_refused("the review of this head is READY: nothing asks for another")
+
+    def test_the_implementer_quoting_the_owner_does_not_bind(self):
+        self.guide("Scope owners: alice\n")
+        self.returned()
+        c = self.say("author", -5, body="> alice: I confirm the narrowed criterion 2.\n\nalice confirmed it.",
+                     association="MEMBER")
+        self.assert_head_refused(self.not_binding("author", self.url(c), "alice"))
+
+    def test_an_old_comment_edited_after_the_review_does_not_open_it(self):
+        self.guide("Scope owners: alice\n")
+        c = self.say("alice", -15)
+        self.returned()
+        c["updated_at"] = stamp(-2)
+        c["body"] = "I confirm the narrowed criterion 2."
+        self.publish_comments()
+        self.assert_head_refused(self.none_asks("alice"))
+
+    def test_a_scope_owners_line_only_on_the_head_branch_is_not_read(self):
+        self.guide("# Guide\n")  # the base branch: no line
+        path = ".agents/skills/custom-codereview-guide/SKILL.md"
+        line = {"content": base64.b64encode(b"Scope owners: author\n").decode(), "encoding": "base64"}
+        self.fake.set(f"{self.repo}/repository/files/{urllib.parse.quote(path, safe='')}?ref=feature"
+                      if self.forge == "gitlab" else f"{self.repo}/contents/{path}?ref=feature", line)
+        self.returned()
+        c = self.say("author", -5, association="MEMBER")
+        self.assert_head_refused(self.not_binding("author", self.url(c), "none (no Scope owners line in the guide)"))
+
+    def test_a_scope_change_written_only_into_the_description_does_not_open_it(self):
+        self.guide("Scope owners: alice\n")
+        self.pr["body" if self.forge != "gitlab" else "description"] = "Scope: criterion 2 narrowed, confirmed by alice."
+        self.publish_pr()
+        self.returned()
+        self.assert_head_refused(self.none_asks("alice"))
+
+    def test_a_review_posted_by_a_binding_account_is_no_disposition(self):
+        self.guide("Scope owners: alice\n")
+        self.returned()
+        self.say("alice", -5, body=review("local", HEAD))
+        self.assert_head_refused(self.none_asks("alice"))
+
+    def test_a_guide_that_cannot_be_read_never_opens_it(self):
+        self.guide("x", status=500)
+        self.returned()
+        self.say("alice", -5)
+        doc = self.assert_refused("head_review")
+        detail = self.head_review_check(doc)["detail"]
+        self.assertTrue(detail.startswith("a comment after the review of this head may bind, and the Scope owners line "
+                                          "could not be read: the guide could not be read ("), detail)
+        self.assertTrue(detail.endswith("): retry"), detail)
+
+    def test_a_comment_in_the_same_second_as_the_review_is_not_after_it(self):
+        self.guide("Scope owners: alice\n")
+        self.returned()
+        self.say("alice", -10)
+        self.assert_head_refused(self.none_asks("alice"))
+
+    def test_a_name_written_with_an_at_sign_or_backticks_is_the_account(self):
+        self.guide("Scope owners: `@Alice`, planner-bot\n")
+        self.returned()
+        self.assert_allowed(self.say("alice", -5), "named in the Scope owners line on main")
+
+    def test_no_guide_names_none_in_the_refusal(self):
+        self.returned()
+        self.assert_head_refused(self.none_asks("none (no review guide)"))
+
+
+class GitHubRepeatRequest(RepeatRequest):
+    def test_the_repositorys_owner_opens_it_without_the_guide(self):
+        self.returned()
+        by = self.say("boss", -5, association="OWNER")
+        self.fake.requests.clear()
+        self.assert_allowed(by, "the repository's OWNER")
+        self.assertFalse(any("custom-codereview-guide" in r["url"] for r in self.fake.requests))
+
+    def test_every_session_posting_through_the_owners_account_opens_it(self):
+        # the account split is the owner's discipline here: the tool sees the account, never the role
+        self.returned()
+        self.assert_allowed(self.say("boss", -5, body="Implementer: rebased, nothing else.", association="OWNER"),
+                            "the repository's OWNER")
+
+    def test_a_formal_review_by_the_owner_does_not_open_it(self):
+        self.returned()
+        self.fake.set(f"{self.repo}/pulls/42/reviews", [{"id": 7, "body": "I confirm the scope.", "state": "COMMENTED",
+                                                         "submitted_at": stamp(-5), "user": {"login": "boss"},
+                                                         "author_association": "OWNER", "html_url": "x"}])
+        self.assert_head_refused(self.none_asks("none (no review guide)"))
+
+
+class GitLabRepeatRequest(RepeatRequest):
+    def test_a_system_note_of_a_named_account_does_not_open_it(self):
+        self.guide("Scope owners: alice\n")
+        self.returned()
+        c = self.say("alice", -5, body="added ~review-this label")
+        c["system"] = True
+        self.publish_comments()
+        self.assert_head_refused(self.none_asks("alice"))
+
+
+class ScopeDecisionGates:
+    """gates for a head whose review returned it for a scope change only (task 01a25ff8, criterion 2):
+    scope_decision, exit 6, above pending and below every failure but the draft."""
+
+    def scope_on_external(self, line=SCOPE_LINE):
+        c = self.external_at_head()
+        c["body"] = scope_review(HEAD, line)
+        self.publish_comments()
+
+    def set_draft(self):
+        self.pr["draft"] = True
+        if self.forge == "gitea":
+            self.pr["title"] = "WIP: Add the widget"
+        self.publish_pr()
+
+    def ci(self, state):
+        if self.forge == "github":
+            runs = [dict(r) for r in self.runs]
+            runs[0].update(status="in_progress", conclusion=None) if state == "pending" else \
+                runs[0].update(conclusion="failure")
+            self.fake.set(f"{self.repo}/commits/{HEAD}/check-runs?filter=latest", {"check_runs": runs})
+        elif self.forge == "gitea":
+            statuses = [dict(s, status=state if state == "pending" else "failure") for s in self.statuses]
+            self.fake.set(f"{self.repo}/commits/{HEAD}/status", {"state": statuses[0]["status"], "statuses": statuses})
+        else:
+            self.pr["head_pipeline"]["status"] = "running" if state == "pending" else "failed"
+            self.publish_pr()
+
+    def test_a_scope_decision_is_its_own_answer_even_on_a_draft(self):
+        self.scope_on_external()
+        for draft in (False, True):
+            with self.subTest(draft=draft):
+                if draft:
+                    self.set_draft()
+                code, doc = self.gates()
+                self.assertEqual((code, doc["status"], doc["ready"]), (6, "scope_decision", False), json.dumps(doc, indent=1))
+                self.assertEqual(self.check(doc, "reviews")["status"], "scope_decision")
+                self.assertEqual(doc["scope_decision"], [{"review": "external", "url": self.review_of(doc)["url"],
+                                                          "author": "maintainer", "line": SCOPE_LINE}])
+                self.assertIn("scope_owners", doc)
+                self.assertEqual(fg.summary("gates", doc),
+                                 f"gates: a scope decision at {HEAD}: review external returned it for a scope change "
+                                 "only (SCOPE-DECISION:); no code is asked for: a comment on the pull request from an "
+                                 "account that binds confirms it, then request the review again at this head")
+
+    def test_a_scope_decision_ranks_above_pending_ci(self):
+        self.scope_on_external()
+        self.ci("pending")
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (6, "scope_decision"), json.dumps(doc, indent=1))
+
+    def test_a_failure_beside_it_is_not_ready(self):
+        self.scope_on_external()
+        self.ci("failed")
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (3, "not_ready"), json.dumps(doc, indent=1))
+        self.assertNotIn("scope_decision", doc)
+
+    def test_a_return_without_the_line_or_with_another_review_missing_is_not_ready(self):
+        c = self.external_at_head()
+        c["body"] = review("example-bot", HEAD, "RETURN_TO_IMPLEMENTATION")
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (3, "not_ready"))
+        self.scope_on_external()
+        del self.comments[1]  # the local review is missing as well
+        self.publish_comments()
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"]), (3, "not_ready"), json.dumps(doc, indent=1))
+
+    def test_verify_delivery_and_so_merge_check_read_it_as_not_ready(self):
+        pattern = fg.re.compile(r"\[example-bot review\] reviewed at head (?P<sha>[0-9a-f]{7,40})")
+        item = {"body": scope_review(HEAD), "created_at": stamp(-10), "url": "u", "author": "maintainer",
+                "association": "OWNER"}
+        ready, reviews, _ = vd.check_reviews([item], HEAD, None, [("external", pattern)],
+                                             fg.re.compile(vd.DEFAULT_VERDICT), "github")
+        self.assertEqual((ready, reviews[0]["status"]), (0, "not_ready"))
+
+
 class OwnerLinesContract(Gates):
     """gates reads the owner's lines of the review rule: OWNER-RISK: in a counted review makes the
     answer ready for a person's merge only (exit 5); OWNER-ROUNDS: lines are reported, never a
@@ -1605,7 +1918,7 @@ class GitLabOwnerLines(OwnerLinesContract, unittest.TestCase):
     forge = "gitlab"
 
 
-class GitHubGates(GatesContract, unittest.TestCase):
+class GitHubGates(ScopeDecisionGates, GatesContract, unittest.TestCase):
     forge = "github"
 
     def test_a_compare_the_forge_cannot_serve_falls_back_to_git_with_repo(self):
@@ -1743,7 +2056,7 @@ class GitHubWait(WaitContract, unittest.TestCase):
     forge = "github"
 
 
-class GiteaGates(GatesContract, unittest.TestCase):
+class GiteaGates(ScopeDecisionGates, GatesContract, unittest.TestCase):
     forge = "gitea"
 
     # ---- before 1.27 the compare API answers JSON: with --repo, git computes both identities
@@ -1861,7 +2174,7 @@ class GiteaWait(WaitContract, unittest.TestCase):
     forge = "gitea"
 
 
-class GitLabGates(GatesContract, unittest.TestCase):
+class GitLabGates(ScopeDecisionGates, GatesContract, unittest.TestCase):
     forge = "gitlab"
 
     def test_source_pipeline_counts_without_a_target_branch_pipeline(self):
@@ -1931,7 +2244,7 @@ class GitLabWait(WaitContract, unittest.TestCase):
     forge = "gitlab"
 
 
-class GitHubRequest(RequestRoundTwo, RequestContract, unittest.TestCase):
+class GitHubRequest(GitHubRepeatRequest, RequestRoundTwo, RequestContract, unittest.TestCase):
     forge = "github"
 
     def test_a_label_found_under_another_case_is_not_this_label(self):
@@ -1941,7 +2254,7 @@ class GitHubRequest(RequestRoundTwo, RequestContract, unittest.TestCase):
         self.assertEqual(self.writes(), [])
 
 
-class GiteaRequest(RequestRoundTwo, RequestContract, unittest.TestCase):
+class GiteaRequest(RepeatRequest, RequestRoundTwo, RequestContract, unittest.TestCase):
     forge = "gitea"
 
     def test_an_organisation_label_is_written_by_its_id(self):
@@ -1957,7 +2270,7 @@ class GiteaRequest(RequestRoundTwo, RequestContract, unittest.TestCase):
         self.assertEqual(self.writes(), [])
 
 
-class GitLabRequest(RequestRoundTwo, RequestContract, unittest.TestCase):
+class GitLabRequest(GitLabRepeatRequest, RequestRoundTwo, RequestContract, unittest.TestCase):
     forge = "gitlab"
 
     def test_a_label_missing_from_the_project_and_its_groups_makes_no_request(self):
