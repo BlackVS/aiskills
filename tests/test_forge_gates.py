@@ -1376,6 +1376,34 @@ class RepeatRequest:
         self.say("alice", -5)
         self.assert_head_refused("the review of this head is READY: nothing asks for another")
 
+    def test_a_long_scope_owners_line_is_marked_where_it_is_cut(self):
+        # external return 1 of PR 179: the whole line binds, so a cut list says it was cut
+        names = ", ".join(f"account-{i:03d}" for i in range(30)) + ", alice"
+        self.guide(f"Scope owners: {names}\n")
+        self.returned()
+        self.say("author", -5, association="MEMBER")
+        code, doc = self.request("--dry-run")
+        detail = self.head_review_check(doc)["detail"]
+        self.assertEqual(code, 3, json.dumps(doc, indent=1))
+        self.assertIn(names[:fg.MAX_ACCOUNTS] + f" ... (cut at {fg.MAX_ACCOUNTS} characters; the full line is in the "
+                      "guide on main)", detail)
+        self.say("alice", -4)
+        code, doc = self.request("--dry-run")
+        self.assertEqual((code, doc["outcome"]), (0, "dry_run"), json.dumps(doc, indent=1))
+
+    def test_ready_is_read_by_the_configured_verdict_pattern(self):
+        # external return 1 of PR 179: a review the gates count as READY under --verdict-pattern is READY here too
+        self.guide("Scope owners: alice\n")
+        self.comment(review("example-bot", HEAD, "APPROVED"), minutes=-10)
+        self.say("alice", -5)
+        self.assert_refused("head_review", "--verdict-pattern", r"(?m)^APPROVED$")
+        self.assertEqual(self.head_review_check(self.run_fg("request-review", "--head", HEAD, "--dry-run",
+                                                             "--verdict-pattern", r"(?m)^APPROVED$")[1])["detail"],
+                         "the review of this head is READY: nothing asks for another")
+        self.fake.requests.clear()
+        code, doc = self.request("--dry-run")  # the default pattern: that review is not READY, the comment binds
+        self.assertEqual((code, doc["outcome"]), (0, "dry_run"), json.dumps(doc, indent=1))
+
     def test_the_implementer_quoting_the_owner_does_not_bind(self):
         self.guide("Scope owners: alice\n")
         self.returned()
@@ -1525,6 +1553,18 @@ class ScopeDecisionGates:
                                  f"gates: a scope decision at {HEAD}: review external returned it for a scope change "
                                  "only (SCOPE-DECISION:); no code is asked for: a comment on the pull request from an "
                                  "account that binds confirms it, then request the review again at this head")
+
+    def test_without_a_guide_the_answer_names_who_confirms_on_this_forge(self):
+        # external return 1 of PR 179: on GitHub the OWNER confirms without the line
+        self.scope_on_external()
+        code, doc = self.gates()
+        owners = doc["scope_owners"]
+        self.assertEqual((code, owners["status"]), (6, "missing"), json.dumps(doc, indent=1))
+        if self.forge == "github":
+            self.assertIn("on GitHub the repository's OWNER confirms without the line", owners["detail"])
+            self.assertNotIn("Ask the operator", owners["detail"])
+        else:
+            self.assertIn("Ask the operator which accounts to name", owners["detail"])
 
     def test_a_scope_decision_ranks_above_pending_ci(self):
         self.scope_on_external()

@@ -285,6 +285,19 @@ class ScopeChangeTests(unittest.TestCase):
                       "whoever wrote them.", flat)
 
 
+class ReviewerPromptTests(unittest.TestCase):
+    def test_the_external_reviewers_prompt_defers_to_the_skills_verdict(self):
+        # the hands prompt is rendered from this template: a verdict "from blockers alone" would make an
+        # unconfirmed SCOPE_CHANGE READY there (external return 1 of PR 179)
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with open(os.path.join(root, "consumers/openhands-review-hook/review_prompt.template.txt"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        self.assertNotIn("from blockers alone", text)
+        self.assertIn("only a BLOCKER that passes the skill's four-part test against a NAMED acceptance criterion, "
+                      "or a SCOPE_CHANGE, returns the PR to implementation, as the skill defines them", text)
+        self.assertIn("verdict computed as the skill's Verdict section says", text)
+
+
 class RenderTests(unittest.TestCase):
     def test_all_sections_always_present_and_parseable(self):
         for fs in ([], [validate(F("BLOCKER", **BLOCK))], [validate(F("FOLLOW_UP", **FUP)), validate(F("OBSERVATION"))],

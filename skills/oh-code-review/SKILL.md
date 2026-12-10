@@ -250,8 +250,9 @@ When a PR only changes GitHub Action versions in workflow files (`.github/workfl
 CRITICAL REVIEW OUTPUT FORMAT:
 
 Use the disposition-grouped format defined in `references/dispositions.md`, verbatim
-in structure: header line, CURRENT OBJECTIVE, then BLOCKERS, CURRENT-SCOPE
-IMPROVEMENTS, FOLLOW-UPS, OBSERVATIONS, REJECTED, RISK ACCEPTED, VERDICT, RISK.
+in structure: header line, CURRENT OBJECTIVE, then BLOCKERS, SCOPE CHANGES,
+CURRENT-SCOPE IMPROVEMENTS, FOLLOW-UPS, OBSERVATIONS, REJECTED, RISK ACCEPTED,
+VERDICT, RISK.
 Every section is present; an empty one reads `- None`. Each finding line starts
 with its `[DISPOSITION]` tag and, at levels high and above, its confidence label
 (`[CONFIRMED]`, `[CONFIRMED-RUNTIME]`, `[PLAUSIBLE]`, `[PLAUSIBLE-RUNTIME]`,

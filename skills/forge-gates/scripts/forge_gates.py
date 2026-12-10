@@ -543,7 +543,10 @@ def gates(args, forge, kind, owner, repo, number):
         doc["owner_risk"] = risks
     if status == "scope_decision":
         doc["scope_decision"] = scope
-        doc["scope_owners"] = read_scope_owners(forge, kind, pr)[0]  # information: who can confirm it
+        doc["scope_owners"] = owners = read_scope_owners(forge, kind, pr)[0]  # information: who can confirm it
+        if kind == "github" and owners["status"] == "missing":  # the OWNER confirms without the line there
+            owners["detail"] = (f"{owners['found']} on {owners['base']}: on GitHub the repository's OWNER confirms "
+                                "without the line; it is needed only for another account, on the operator's word")
     try:
         rounds = owner_rounds(forge, kind, pr, items)
     except Exception as e:  # information only: a surprise here never changes the answer
@@ -808,8 +811,7 @@ def again(args, forge, kind, pr, every, trusted, head, reviewed, review):
         return (vd.when(c["created_at"]) or reviewed_at) > reviewed_at
 
     failures = [f for f in head_failures(args, trusted, head) if later(f)]
-    word = VERDICT_WORD.search(reviewed["body"] or "")
-    ready = bool(word) and word.group(1) == "READY_FOR_HUMAN_MERGE"
+    ready = bool(args.verdict.search(reviewed["body"] or ""))  # READY as gates and the wait count it (--verdict-pattern)
     decide = binder(forge, kind, pr)
     binding, other, unknown, reviews = [], [], [], []
     if not ready:
@@ -925,6 +927,7 @@ def review_count(args, forge, kind, number, pr):
 
 
 GUIDE = ".agents/skills/custom-codereview-guide/SKILL.md"
+MAX_ACCOUNTS = 200  # characters of the Scope owners line repeated in an answer; the whole line is what binds
 SCOPE_OWNERS = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Scope owners:(?:\*\*)?[ \t]*(.*)$", re.M)  # plain, a bullet, bold
 
 
@@ -976,7 +979,8 @@ def scope_owners_entry(forge, kind, pr):
     m = SCOPE_OWNERS.search(text or "")
     value = m.group(1).strip() if m else ""
     if value and not value.startswith("<"):
-        entry.update(status="named", accounts=value[:200])
+        entry.update(status="named", accounts=value if len(value) <= MAX_ACCOUNTS else
+                     value[:MAX_ACCOUNTS] + f" ... (cut at {MAX_ACCOUNTS} characters; the full line is in the guide on {base})")
         return entry, value
     found = ("no review guide" if text is None else "the guide is empty" if not text.strip() else
              "no Scope owners line in the guide" if not m else

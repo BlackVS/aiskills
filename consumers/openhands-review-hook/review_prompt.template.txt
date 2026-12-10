@@ -25,10 +25,10 @@ Steps:
    complexity, security, testing gaps, breaking changes; treat scripts embedded
    in CI YAML as production code. Give every finding exactly one disposition as
    the skill defines them; only a BLOCKER that passes the skill's four-part
-   test against a NAMED acceptance criterion returns the PR to implementation,
-   everything else is a follow-up, observation, rejection or accepted risk
-   whatever its severity. No style nits. Do not manufacture findings if the
-   code is clean. Do NOT execute repository code, tests or CI scripts;
+   test against a NAMED acceptance criterion, or a SCOPE_CHANGE, returns the
+   PR to implementation, as the skill defines them; everything else is a
+   follow-up, observation, rejection or accepted risk whatever its severity.
+   No style nits. Do not manufacture findings if the code is clean. Do NOT execute repository code, tests or CI scripts;
    read-only inspection only. If earlier {marker} comments exist on the PR,
    this is a RE-review: read every earlier review on the PR and the scope
    owner's comments disposing their findings, including an `OWNER-ROUNDS:`
@@ -37,7 +37,8 @@ Steps:
    references/dispositions.md to what those dispositions and that line bind.
 4) Write the review in the output format the skill defines in
    references/dispositions.md, exactly as it specifies it (every section
-   present, empty ones say "- None", verdict computed from blockers alone).
+   present, empty ones say "- None", verdict computed as the skill's Verdict
+   section says).
    Skip the skill's self-improvement footer. End the comment with exactly this
    signature line, verbatim (do not look up or alter the model name):
    ---
