@@ -87,9 +87,32 @@ The checks:
   `review-this:<profile>` variant is on it.
 - `in_progress_label`: the reviewer's working label (`--in-progress-label`,
   default `hands-reviewing`) is not on it: a review is running.
-- `head_review`: no review of the head exists, unless a failure comment of
-  the reviewer for that head is newer than it. Then the review is requested
-  again, and the old review is not taken as the answer of the wait.
+- `head_review`: no review of the head exists, unless a comment created
+  after the latest one asks for another. Two kinds do: a failure comment of
+  the reviewer for that head, after any verdict; and, unless that review is
+  READY, any comment from an account whose disposition binds: the
+  repository's OWNER on GitHub (author association `OWNER`), or, on any
+  forge, an account the "Scope owners" line of the review guide on the base
+  branch names, compared without case. It need not be the newest comment:
+  a later comment of another account does not close what a binding one
+  opened. The newest such comment is the cutoff (`review_after`): the old
+  review is not taken as the answer of the wait, and after the repeat
+  review the comment is older than the latest review, so it opens nothing
+  more. A binding comment that opened the request is reported in
+  `allowed_by` with its `url`, `author` and `basis`. A comment that is
+  itself a review (it carries a configured review's header), a formal
+  review, a GitLab system note, the pull request's description and a comment
+  only edited after the review never open one, and a guide that cannot be
+  read opens nothing (retry). The refusal names the way out: who binds
+  here, what the guide's line names, or, when a comment after the review
+  came from an account that does not bind, that account and its comment.
+  When an account that binds wrote a comment after the review that carries
+  a review's header (a review pasted unquoted into a disposition), the
+  refusal names that comment too: it is read as a review, so the
+  disposition goes into a comment of its own.
+  The command sees accounts, never roles: where every session posts through
+  the repository owner's account, each of its comments binds, and the
+  account split is the owner's discipline there.
 - `label`: the label to add exists on the forge. On GitHub it is read by
   name; on Gitea among the repository's labels and its organisation's, and
   written by id; on GitLab among the project's labels and its groups'. GitLab's
@@ -231,6 +254,23 @@ Exit 3 (`not_ready`) when any check failed: closed or merged, a draft, a
 review missing, not READY, `stale` or unsatisfiable, a CI failure. Exit 4
 (`pending`) when nothing failed but something is still open: CI running or
 absent, an `unknown` identity, a forge that did not answer.
+
+Exit 6 (`scope_decision`) when a review of the head returned the pull
+request for a scope change only: its verdict is `RETURN_TO_IMPLEMENTATION`
+and it carries the fixed `SCOPE-DECISION:` line (oh-code-review,
+`references/dispositions.md`), and those reviews alone keep the reviews check
+from passing. The reviews check reads `scope_decision`; `scope_decision` in
+the answer lists each such review with its `url`, `author` and `line`, and
+`scope_owners` says whom the guide on the base branch names. It ranks above
+`pending` and below every failure but the draft: a returned pull request is a
+draft by the lifecycle, so a draft does not hide the answer, while a closed
+pull request, a CI failure or another review that is not READY gives exit 3.
+No code is asked for: an account that binds confirms the narrowing in a
+comment on the pull request, and the review is requested again at the same
+head (`request-review`, its check `head_review`). The line is matched as
+`OWNER-RISK:` is, wherever it is the first word of a line; a false match
+turns exit 3 into exit 6, and neither is ready. `merge-check` and
+verify-delivery read such a review as not READY, as before.
 
 The owner's lines of the review rule (oh-code-review,
 `references/dispositions.md`):
@@ -564,6 +604,9 @@ What the check does not do:
 | `pre-push` | the push may go | refused: a head without a clean record, a session link, or a private word on a public remote | (none) | usage error |
 | `install-hook`, `uninstall-hook` | installed, updated, removed, or absent | refused: a hook it did not write, or a shared hooks path without the flag | (none) | usage error |
 
-`gates` has one more: exit 5 (`person_merge_only`) when the head is otherwise
+`gates` has two more: exit 5 (`person_merge_only`) when the head is otherwise
 ready but a counted review carries an `OWNER-RISK:` line. No merge follows
-from it by itself; it is where the session asks the person.
+from it by itself; it is where the session asks the person. Exit 6
+(`scope_decision`) when a review of the head returned it for a scope change
+only (a `SCOPE-DECISION:` line): no code is asked for, and an account that
+binds confirms the narrowing in a comment.

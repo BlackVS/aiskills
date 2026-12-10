@@ -60,7 +60,18 @@ each, the changed code was a guard.
   on the base branch. On a forge that reports no owner role (Gitea, GitLab)
   only a named account's disposition counts, even the person's, so the
   repository writes that line on its base branch before its first
-  disposition. Which accounts are
+  disposition. A disposition binds only as a comment on the pull request from
+  such an account; the description, a board task or a comment from any other
+  account, the implementer's and a shared one included, does not. Where a
+  review returns a pull request only for a scope change (a `SCOPE-DECISION:`
+  line, no BLOCKER), no code is written for it: one of the accounts the line
+  names confirms the narrowing in a comment, and the review is requested
+  again at the same head. Where the `forge-gates` skill is installed, its
+  `gates` answers `scope_decision` (exit 6) for that state, and its
+  `request-review` allows the repeat request once that comment stands. On
+  GitHub, where every session posts through the owner's account, that
+  account binds whoever wrote the comment: the account split is the owner's
+  discipline there, and no tool can see a session's role. Which accounts are
   named is the operator's decision for each repository, a coordinator
   session's or another agent's account included: an agent that finds the
   line absent or empty asks the operator what to write there, and never
@@ -129,12 +140,14 @@ Rules:
   an occasional cross-check, not a standing second reviewer.
 - Reviews are delivery-first. The reviewer judges the candidate against the PR's
   **frozen scope** (objective, acceptance criteria, non-goals, threat model) and
-  gives every finding one disposition: `BLOCKER`, `CURRENT_SCOPE_IMPROVEMENT`,
-  `FOLLOW_UP`, `OBSERVATION`, `REJECTED`, `RISK_ACCEPTED`. Severity and
-  disposition are independent. **Only a BLOCKER** — concrete failure path,
-  named acceptance criterion violated, fixable in scope, unsafe if left —
-  returns the PR to implementation; the verdict is `READY_FOR_HUMAN_MERGE`
-  whenever there is no BLOCKER, even with follow-ups. Do not act on a
+  gives every finding one disposition: `BLOCKER`, `SCOPE_CHANGE`,
+  `CURRENT_SCOPE_IMPROVEMENT`, `FOLLOW_UP`, `OBSERVATION`, `REJECTED`,
+  `RISK_ACCEPTED`. Severity and disposition are independent. **Only a
+  BLOCKER** — concrete failure path, named acceptance criterion violated,
+  fixable in scope, unsafe if left — asks for code; a `SCOPE_CHANGE` (a
+  narrowing the pull request states and no binding account has confirmed)
+  returns the PR for that confirmation only. The verdict is
+  `READY_FOR_HUMAN_MERGE` whenever there is neither, even with follow-ups. Do not act on a
   FOLLOW_UP inside the current PR: it goes into the follow-up task for its
   surface, and the review names the surface and the outcome that closes it, not
   a smallest first step. Metadata-only triage, rejection

@@ -59,7 +59,7 @@ one object per finding, in the structured-finding shape of
 `references/dispositions.md`:
 [{"file": "...", "line": <int or null when the finding is file-level>,
   "severity": "critical|high|medium|low",
-  "disposition": "BLOCKER|CURRENT_SCOPE_IMPROVEMENT|FOLLOW_UP|OBSERVATION|REJECTED|RISK_ACCEPTED",
+  "disposition": "BLOCKER|SCOPE_CHANGE|CURRENT_SCOPE_IMPROVEMENT|FOLLOW_UP|OBSERVATION|REJECTED|RISK_ACCEPTED",
   "category": "data-structure|complexity|breaking-change|security|pragmatism|testing|dependency",
   "summary": "<one sentence>",
   "failure_path": "<plain: | compound, <n> faults:> <concrete inputs/state -> observed failure>, or null",
@@ -120,9 +120,9 @@ cite against the actual file before publishing it.
 ## 7. Report
 
 Write the final review yourself in the disposition-grouped format of
-`references/dispositions.md` (CURRENT OBJECTIVE → BLOCKERS → CURRENT-SCOPE
-IMPROVEMENTS → FOLLOW-UPS → OBSERVATIONS → REJECTED → RISK ACCEPTED → VERDICT →
-RISK), with **[CONFIRMED]** / **[PLAUSIBLE]** labels on each finding. The verdict
-is computed from the BLOCKER count alone. Add a short
+`references/dispositions.md` (CURRENT OBJECTIVE → BLOCKERS → SCOPE CHANGES →
+CURRENT-SCOPE IMPROVEMENTS → FOLLOW-UPS → OBSERVATIONS → REJECTED → RISK
+ACCEPTED → VERDICT → RISK), with **[CONFIRMED]** / **[PLAUSIBLE]** labels on each
+finding. The verdict is computed from the BLOCKER and SCOPE_CHANGE counts alone. Add a short
 **Coverage** note: which files went to which reviewer, which specialist passes
 ran, and anything excluded — so gaps are visible instead of silent.

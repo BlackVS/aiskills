@@ -22,8 +22,9 @@ Frozen scope for this PR (findings do not change it):
 - Threat model: [WHAT IS IN / OUT]
 
 Output: the disposition-grouped format from references/dispositions.md. Only a
-BLOCKER (concrete failure path + named criterion) returns the PR to
-implementation; everything else is CURRENT_SCOPE_IMPROVEMENT, FOLLOW_UP (with
-its surface and the outcome that closes it, one task per surface), OBSERVATION,
-REJECTED or RISK_ACCEPTED. End with
-VERDICT and RISK.
+BLOCKER (concrete failure path + named criterion) asks for code; a
+SCOPE_CHANGE (a stated narrowing of a criterion that no binding account has
+confirmed) returns the PR for a confirmation, with no code asked for;
+everything else is CURRENT_SCOPE_IMPROVEMENT, FOLLOW_UP (with its surface and
+the outcome that closes it, one task per surface), OBSERVATION, REJECTED or
+RISK_ACCEPTED. End with VERDICT and RISK.

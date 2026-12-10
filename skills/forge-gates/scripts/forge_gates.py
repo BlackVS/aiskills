@@ -16,7 +16,8 @@ Standard library only; it imports verify_delivery.py from the sibling verify-del
     forge_gates.py request-review --pr https://github.com/OWNER/REPO/pull/7 --head <40-digit SHA> [--dry-run]
 
 Prints one JSON document on stdout and one summary line on stderr. Exit codes: gates 0 ready,
-3 not ready, 4 pending, 5 ready for a person's merge only (a counted review carries OWNER-RISK:);
+3 not ready, 4 pending, 5 ready for a person's merge only (a counted review carries OWNER-RISK:),
+6 a scope decision (a review of the head returned it for a scope change only: SCOPE-DECISION:);
 wait-review 0 review found, 3 the wait ended otherwise, 4 timeout;
 merge-check verify-delivery's; post-review 0 posted (or, with --dry-run, would post), 3
 refused, 4 not posted for a forge error; request-review as wait-review once the label is on, 3
@@ -33,6 +34,7 @@ except ImportError:
 
 EXIT_READY, EXIT_USAGE, EXIT_NOT_READY, EXIT_PENDING = 0, 2, 3, 4
 EXIT_PERSON_MERGE = 5  # gates: ready but for a counted review's OWNER-RISK: line; no merge follows by itself
+EXIT_SCOPE_DECISION = 6  # gates: a review at the head returned it for a scope change only (SCOPE-DECISION:)
 COMMANDS = ("wait-review", "request-review", "gates", "merge-check", "post-review", "check-links", "check-words",
             "record-review", "pre-push", "install-hook", "uninstall-hook")
 LOCAL = ("check-links", "check-words", "record-review", "pre-push", "install-hook", "uninstall-hook")  # no forge needed
@@ -351,6 +353,8 @@ class FirstWord:
 
 
 OWNER_RISK = FirstWord("OWNER-RISK:")  # lenient: a false match only asks for a person's merge
+# lenient too: a false match turns one not-ready answer (exit 3) into another (exit 6), never into ready
+SCOPE_DECISION = FirstWord("SCOPE-DECISION:")
 OWNER_ROUNDS = re.compile(PLAIN_MARKERS + r"OWNER-ROUNDS:")  # strict: a quote of someone's line is not the line
 ROUNDS_FORM = re.compile(r"(?:\*\*|__)?[ \t]*(\d{1,9})[ \t]+for[ \t]+(\S.*)")  # what follows the marker, whole
 FENCE = re.compile(r"^(?:[ \t]*>)*[ \t]{0,3}(`{3,}|~{3,})(.*)$")
@@ -421,7 +425,7 @@ def owner_rounds(forge, kind, pr, items):
     the reviewer: counted from the repository's OWNER on GitHub or from an account of the Scope
     owners line on the base branch, never from a formal review (the gates never count one).
     Reported only; the guide is read only when a line needs it."""
-    owners = []  # read at most once: [(entry, names)]
+    decide = binder(forge, kind, pr)
     epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
     found = []
     for c in sorted(items, key=lambda c: vd.when(c.get("created_at")) or epoch):
@@ -431,28 +435,64 @@ def owner_rounds(forge, kind, pr, items):
             m = rounds_entry(line)
             if m:
                 entry.update(rounds=m[0], state=m[1])
-            if not m:
-                entry.update(status="malformed", detail="not of the form OWNER-ROUNDS: <n> for <the unsafe state>")
-            elif c.get("formal"):
-                entry.update(status="not_binding", detail="a formal review, which the gates never count")
-            elif kind == "github" and c.get("association") == "OWNER":
-                entry.update(status="counted", basis="the repository's OWNER")
+                status, why = decide(c)
+                entry.update({"status": status, "basis" if status == "counted" else "detail": why})
             else:
-                if not owners:
-                    owners.append(read_scope_owners(forge, kind, pr))
-                guide, names = owners[0]
-                author = vd.text(c.get("author"))
-                if guide["status"] == "unknown":
-                    entry.update(status="unknown", detail=f"the Scope owners line could not be read: {guide['detail']}")
-                elif author and author.lower() in names:
-                    entry.update(status="counted", basis=f"named in the Scope owners line on {guide['base']}")
-                else:
-                    entry.update(status="not_binding", detail=(
-                        f"{author or 'an unknown account'} is not "
-                        + ("the repository's OWNER and not " if kind == "github" else "")
-                        + f"named in the Scope owners line of the guide on {guide['base']}"))
+                entry.update(status="malformed", detail="not of the form OWNER-ROUNDS: <n> for <the unsafe state>")
             found.append(entry)
     return found
+
+
+def binder(forge, kind, pr):
+    """The one decision of whether a comment's author binds a disposition (oh-code-review's
+    dispositions reference, "Repeat reviews"): a function of a comment that answers (status, why),
+    status counted (WHY is the basis), not_binding or unknown (WHY says why). On GitHub the
+    repository's OWNER binds without the guide; on every forge an account the Scope owners line of
+    the guide on the base branch names binds, compared without case (every forge keeps logins
+    unique without case). A formal review never binds, and a guide that cannot be read never makes
+    a comment bind. The guide is read at most once, and only when a comment needs it; the function's
+    GUIDE attribute reads it (entry, names)."""
+    cache = []
+
+    def guide():
+        if not cache:
+            cache.append(read_scope_owners(forge, kind, pr))
+        return cache[0]
+
+    def decide(c):
+        if c.get("formal"):
+            return "not_binding", "a formal review, which the gates never count"
+        if kind == "github" and c.get("association") == "OWNER":
+            return "counted", "the repository's OWNER"
+        entry, names = guide()
+        author = vd.text(c.get("author"))
+        if entry["status"] == "unknown":
+            return "unknown", f"the Scope owners line could not be read: {entry['detail']}"
+        if author and author.lower() in names:
+            return "counted", f"named in the Scope owners line on {entry['base']}"
+        return "not_binding", (f"{author or 'an unknown account'} is not "
+                               + ("the repository's OWNER and not " if kind == "github" else "")
+                               + f"named in the Scope owners line of the guide on {entry['base']}")
+
+    decide.guide = guide
+    return decide
+
+
+def binders_text(kind, entry):
+    """Who binds a disposition here, for a refusal: the repository's OWNER on GitHub, and the
+    accounts the Scope owners line on the base branch names, or why it names none."""
+    return (("the repository's OWNER or " if kind == "github" else "")
+            + f"an account the Scope owners line on {entry['base']} names: {names_of(entry)}")
+
+
+def names_of(entry):
+    """What the Scope owners line names, as a refusal repeats it: the accounts as written, or none
+    with the reason."""
+    if entry["status"] == "named":
+        return entry["accounts"]
+    if entry["status"] == "missing":
+        return f"none ({entry['found']})"
+    return "unknown (the line could not be read)"
 
 
 def gates(args, forge, kind, owner, repo, number):
@@ -479,14 +519,20 @@ def gates(args, forge, kind, owner, repo, number):
         if not complete:
             reviews.update(status="pending", detail="a counted review's text could not be read"
                            + (f" ({unread})" if unread else "") + ": retry")
+    scope = scope_reviews(items, reviews, args.required_reviews) if reviews["status"] == "failed" else []
+    if scope:
+        reviews.update(status="scope_decision", detail="returned for a scope change only (SCOPE-DECISION:): no code "
+                                                       "is asked for")
     draft_check = {"name": "draft", "draft": draft, "basis": basis,
                    "status": "pending" if draft == UNREADABLE else "failed" if draft else "passed"}
     if draft == UNREADABLE:
         draft_check["detail"] = f"{basis}: retry"
     checks = [state, draft_check,
               reviews, ci_gate(args, forge, kind, pr)]
-    statuses = {c["status"] for c in checks}
-    status = "not_ready" if "failed" in statuses else "pending" if "pending" in statuses else "ready"
+    # a pull request returned to implementation is a draft by the lifecycle: the draft does not hide the answer
+    statuses = {c["status"] for c in checks if not (scope and c is draft_check)}
+    status = ("not_ready" if "failed" in statuses else "scope_decision" if scope else
+              "pending" if "pending" in statuses else "ready")
     if status == "ready" and risks:
         status = "person_merge_only"
     doc = {"status": status, "ready": status == "ready",
@@ -495,14 +541,41 @@ def gates(args, forge, kind, owner, repo, number):
            "checks": checks}
     if risks:
         doc["owner_risk"] = risks
+    if status == "scope_decision":
+        doc["scope_decision"] = scope
+        doc["scope_owners"] = owners = read_scope_owners(forge, kind, pr)[0]  # information: who can confirm it
+        if kind == "github" and owners["status"] == "missing":  # the OWNER confirms without the line there
+            owners["detail"] = (f"{owners['found']} on {owners['base']}: on GitHub the repository's OWNER confirms "
+                                "without the line; it is needed only for another account, on the operator's word")
     try:
         rounds = owner_rounds(forge, kind, pr, items)
     except Exception as e:  # information only: a surprise here never changes the answer
         rounds = [{"status": "unknown", "detail": f"the OWNER-ROUNDS lines could not be read ({type(e).__name__})"}]
     if rounds:
         doc["owner_rounds"] = rounds
-    return doc, {"ready": EXIT_READY, "pending": EXIT_PENDING,
-                 "person_merge_only": EXIT_PERSON_MERGE}.get(status, EXIT_NOT_READY)
+    return doc, {"ready": EXIT_READY, "pending": EXIT_PENDING, "person_merge_only": EXIT_PERSON_MERGE,
+                 "scope_decision": EXIT_SCOPE_DECISION}.get(status, EXIT_NOT_READY)
+
+
+def scope_reviews(items, gate, required):
+    """The reviews of the head that returned it with a SCOPE-DECISION: line (a scope change to
+    confirm, no BLOCKER), when they alone keep the reviews check from passing or pending: a list of
+    {review, url, author, line}, else empty. Every comment under a review's url is read, as for
+    OWNER-RISK:; a formal review is never one."""
+    by_url = {}
+    for c in items:
+        if not c.get("formal") and vd.text(c.get("url")):
+            by_url.setdefault(c["url"], []).append(c)
+    found = []
+    for r in gate["reviews"]:
+        if r["status"] != "not_ready" or not r.get("at_final_head"):
+            continue
+        lines = [line for c in by_url.get(r.get("url"), []) for line in
+                 owner_lines(c.get("body"), SCOPE_DECISION, fences=False)]
+        if lines:
+            found.append({"review": r["review"], "url": r["url"], "author": r.get("author"), "line": lines[0][:MAX_LINE]})
+    waiting = sum(r["status"] in ("pending", "unknown") for r in gate["reviews"])
+    return found if found and gate["ready"] + len(found) + waiting >= required else []
 
 
 # ---------------------------------------------------------------- waiting for the external review
@@ -539,12 +612,15 @@ def names_head(body, head):
     return not shas or any(head.startswith(s) for s in shas)
 
 
-def trusted_comments(args, forge, kind, number, strict=False):
+def trusted_comments(args, forge, kind, number, strict=False, every=None):
     """The pull request's comments by an author the awaited review trusts, oldest first. STRICT (the
     request's preflight): a page that is not a list of objects, or a comment whose decision fields
-    are not of their documented types (vd.strict_comment), refuses instead of reading as no review."""
+    are not of their documented types (vd.strict_comment), refuses instead of reading as no review.
+    EVERY, a list when given, receives every comment of the same read, oldest first."""
     items = sorted(vd.comment_items(forge, number, formal=False, strict=strict),
                    key=lambda c: vd.when(c["created_at"]) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc))
+    if every is not None:
+        every.extend(items)
     name = args.wait_pattern[0]
     return [c for c in items if not vd.author_verdict(c, name, kind, args.review_authors, args.trust_any_author)]
 
@@ -717,6 +793,74 @@ def label_write(kind, number, label):
     return "PUT", f"/merge_requests/{number}", {"add_labels": label["name"]}
 
 
+def again(args, forge, kind, pr, every, trusted, head, reviewed, review):
+    """Whether a head that has a review (REVIEWED, the latest of the head) may be reviewed again,
+    written into REVIEW (the head_review check). Two comments created after that review open a repeat
+    request: a failure comment of the reviewer for the head, on any verdict, or any comment from an
+    account whose disposition binds (binder), unless the review is READY. Whatever else was written
+    after it, the newest such comment is the one only a later review answers: its time is returned,
+    the forge's own text. A comment that is itself a review, a formal review and a GitLab system note
+    never open one, and a comment that was only edited after the review is older than it."""
+    reviewed_at = vd.when(reviewed["created_at"])
+    review["review_url"] = reviewed["url"]
+    if not reviewed_at:
+        review.update(status="failed", detail="a review of this head exists and its time cannot be read")
+        return None
+
+    def later(c):
+        return (vd.when(c["created_at"]) or reviewed_at) > reviewed_at
+
+    failures = [f for f in head_failures(args, trusted, head) if later(f)]
+    ready = bool(args.verdict.search(reviewed["body"] or ""))  # READY as gates and the wait count it (--verdict-pattern)
+    decide = binder(forge, kind, pr)
+    binding, other, unknown, reviews = [], [], [], []
+    if not ready:
+        for c in reversed(every):  # newest first
+            if not later(c) or c.get("formal") or c.get("system") is True:
+                continue
+            if any(p.search(c["body"] or "") for p in args.review_headers):
+                reviews.append(c)  # a review, never a disposition: named in a refusal when a binding account wrote it
+                continue
+            status, why = decide(c)
+            {"counted": binding, "unknown": unknown}.get(status, other).append((c, why))
+    opener = max([(vd.when(f["created_at"]), "failure", f, None) for f in failures[:1]]
+                 + [(vd.when(c["created_at"]), "binding", c, why) for c, why in binding[:1]],
+                 key=lambda t: t[0], default=None)
+    if opener:
+        _, what, c, basis = opener
+        review["review_after"] = c["created_at"]  # the forge's own time: only a review after it answers this request
+        if what == "failure":
+            review.update(failure_url=c["url"],
+                          detail="a review of this head exists, and a newer failure comment asks for it again")
+        else:
+            review.update(allowed_by={"url": c["url"], "author": c["author"], "basis": basis},
+                          detail=f"a review of this head exists, and a newer comment by {c['author']}, whose "
+                                 f"disposition binds ({basis}), asks for it again")
+        return c["created_at"]
+    if ready:
+        detail = "the review of this head is READY: nothing asks for another"
+    elif unknown:
+        detail = (f"a comment after the review of this head may bind, and {unknown[0][1]}: retry")
+    elif other:
+        c, why = other[0]
+        detail = (f"the newest comment after the review of this head, by {c['author']} ({c['url']}), does not "
+                  f"bind: {why}, which names: {names_of(decide.guide()[0])}")
+    else:
+        detail = ("a review of this head exists, and no newer comment asks for another: neither a failure comment "
+                  "of the reviewer nor a comment from an account that binds ("
+                  + binders_text(kind, decide.guide()[0]) + "). Read the review. Where it asks for no code, a scope "
+                  "owner answers on the pull request and the request is made again; never push a commit only to "
+                  "move the head")
+    if not ready:
+        headed = next((c for c in reviews if decide(c)[0] == "counted"), None)
+        if headed:
+            detail += (f"; the comment by {headed['author']} ({headed['url']}) after the review carries a review's "
+                       "header, so it is read as a review and not as a disposition: post the disposition as a comment "
+                       "of its own")
+    review.update(status="failed", detail=detail)
+    return None
+
+
 def request_checks(args, forge, kind, owner, number, name, step):
     """The refusals of request-review, decided on the forge's raw answers before anything is written:
     (checks, the pull request, the label as the forge defines it, the creation time the forge gave
@@ -753,22 +897,12 @@ def request_checks(args, forge, kind, owner, number, name, step):
                               "this command removes nothing")
 
     step[0] = "reading the comments"
-    trusted = trusted_comments(args, forge, kind, number, strict=True)
+    every = []
+    trusted = trusted_comments(args, forge, kind, number, strict=True, every=every)
     found, after = head_review(args, trusted, head), None
     review = {"name": "head_review", "status": "passed"}
     if found:
-        c = found[0]
-        reviewed_at = vd.when(c["created_at"])
-        newer = [f for f in head_failures(args, trusted, head) if reviewed_at and vd.when(f["created_at"]) > reviewed_at]
-        review["review_url"] = c["url"]
-        if not reviewed_at:
-            review.update(status="failed", detail="a review of this head exists and its time cannot be read")
-        elif newer:
-            after = newer[0]["created_at"]  # the forge's own time: only a review after it answers this request
-            review.update(failure_url=newer[0]["url"], review_after=after,
-                          detail="a review of this head exists, and a newer failure comment asks for it again")
-        else:
-            review.update(status="failed", detail="a review of this head exists with no newer failure: read it")
+        after = again(args, forge, kind, pr, every, trusted, head, found[0], review)
     checks.append(review)
 
     step[0] = "reading the forge's labels"
@@ -793,6 +927,7 @@ def review_count(args, forge, kind, number, pr):
 
 
 GUIDE = ".agents/skills/custom-codereview-guide/SKILL.md"
+MAX_ACCOUNTS = 200  # characters of the Scope owners line repeated in an answer; the whole line is what binds
 SCOPE_OWNERS = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Scope owners:(?:\*\*)?[ \t]*(.*)$", re.M)  # plain, a bullet, bold
 
 
@@ -844,13 +979,14 @@ def scope_owners_entry(forge, kind, pr):
     m = SCOPE_OWNERS.search(text or "")
     value = m.group(1).strip() if m else ""
     if value and not value.startswith("<"):
-        entry.update(status="named", accounts=value[:200])
+        entry.update(status="named", accounts=value if len(value) <= MAX_ACCOUNTS else
+                     value[:MAX_ACCOUNTS] + f" ... (cut at {MAX_ACCOUNTS} characters; the full line is in the guide on {base})")
         return entry, value
     found = ("no review guide" if text is None else "the guide is empty" if not text.strip() else
              "no Scope owners line in the guide" if not m else
              "the guide's Scope owners line is still the template's placeholder" if value else
              "the Scope owners line is empty")
-    entry.update(status="missing", detail=(
+    entry.update(status="missing", found=found, detail=(
         f"{found} on {base}: on this forge a repeat review counts a disposition only from an account named there. "
         "Ask the operator which accounts to name, and land the line on the base branch before the first disposition"))
     return entry, ""
@@ -1792,6 +1928,8 @@ def request_summary(doc):
     if "reason" in doc:
         return f"{line}: {doc['reason']}"
     parts = [f"{c['name']}: {c['detail']}" for c in doc.get("checks", []) if c["status"] == "failed"]
+    parts += [f"a repeat request, allowed by {c['allowed_by']['author']} ({c['allowed_by']['basis']}) at "
+              f"{c['allowed_by']['url']}" for c in doc.get("checks", []) if c.get("allowed_by")]
     req = doc.get("request")
     if req:
         said = {True: "added", False: "not added"}.get(req["added"], "may or may not be on")
@@ -1858,6 +1996,11 @@ def summary(command, doc):
                 reasons.append(f"reviews {c['status']} ({c['detail']})")
         elif c["status"] != "passed":
             reasons.append(f"{c['name']} {c['status']}" + (f" ({c['detail']})" if c.get("detail") else ""))
+    if doc["status"] == "scope_decision":
+        held = sorted({r["review"] for r in doc["scope_decision"]})
+        return (f"gates: a scope decision at {doc['pr']['head_sha']}: review " + ", ".join(held)
+                + " returned it for a scope change only (SCOPE-DECISION:); no code is asked for: a comment on the "
+                "pull request from an account that binds confirms it, then request the review again at this head")
     if doc["status"] == "person_merge_only":
         held = sorted({r["review"] for r in doc["owner_risk"]})
         return (f"gates: ready for a person's merge only at {doc['pr']['head_sha']}: OWNER-RISK in review "

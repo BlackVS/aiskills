@@ -53,6 +53,17 @@ conversation is still running, so leave a `hands-reviewing` PR alone.
   a RE-review (did the previous findings get addressed? what changed?), and
   to read the scope owner's dispositions of them (`dispositions.md`,
   "Repeat reviews").
+- A review can ask for something that is not code: a scope change to
+  confirm (a `SCOPE-DECISION:` line), a risk to accept or a finding to reject
+  with evidence. Then do not push a commit only to move the head. The answer
+  is a comment on the pull request from an account whose disposition binds
+  (the repository's OWNER on GitHub, or an account the "Scope owners" line of
+  the guide names on the base branch). After it, request the review again at
+  the same head: `forge_gates.py request-review` allows that once such a
+  comment is newer than the review, and says which comment allowed it. A
+  comment from any other account, or an edit of the description, does not
+  open the repeat request, and the refusal names the account and the
+  accounts that do bind.
 - The exception is a **base-only update** whose **patch identity** (the git
   patch-id of the change against its merge base) is unchanged:
   `git diff $(git merge-base <base> <head>) <head> | git patch-id --stable`,
