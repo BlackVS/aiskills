@@ -1412,7 +1412,15 @@ class RepeatRequest:
     def test_a_review_posted_by_a_binding_account_is_no_disposition(self):
         self.guide("Scope owners: alice\n")
         self.returned()
-        self.say("alice", -5, body=review("local", HEAD))
+        c = self.say("alice", -5, body="I confirm the scope.\n\n" + review("local", HEAD))  # a review pasted unquoted
+        self.assert_head_refused(self.none_asks("alice") + f"; the comment by alice ({self.url(c)}) after the review "
+                                 "carries a review's header, so it is read as a review and not as a disposition: post "
+                                 "the disposition as a comment of its own")
+
+    def test_a_review_header_from_an_account_that_does_not_bind_adds_nothing(self):
+        self.guide("Scope owners: alice\n")
+        self.returned()
+        self.say("author", -5, body=review("local", HEAD), association="MEMBER")
         self.assert_head_refused(self.none_asks("alice"))
 
     def test_a_guide_that_cannot_be_read_never_opens_it(self):

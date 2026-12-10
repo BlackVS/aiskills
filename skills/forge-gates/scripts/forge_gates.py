@@ -811,11 +811,13 @@ def again(args, forge, kind, pr, every, trusted, head, reviewed, review):
     word = VERDICT_WORD.search(reviewed["body"] or "")
     ready = bool(word) and word.group(1) == "READY_FOR_HUMAN_MERGE"
     decide = binder(forge, kind, pr)
-    binding, other, unknown = [], [], []
+    binding, other, unknown, reviews = [], [], [], []
     if not ready:
         for c in reversed(every):  # newest first
-            if (not later(c) or c.get("formal") or c.get("system") is True
-                    or any(p.search(c["body"] or "") for p in args.review_headers)):
+            if not later(c) or c.get("formal") or c.get("system") is True:
+                continue
+            if any(p.search(c["body"] or "") for p in args.review_headers):
+                reviews.append(c)  # a review, never a disposition: named in a refusal when a binding account wrote it
                 continue
             status, why = decide(c)
             {"counted": binding, "unknown": unknown}.get(status, other).append((c, why))
@@ -847,6 +849,12 @@ def again(args, forge, kind, pr, every, trusted, head, reviewed, review):
                   + binders_text(kind, decide.guide()[0]) + "). Read the review. Where it asks for no code, a scope "
                   "owner answers on the pull request and the request is made again; never push a commit only to "
                   "move the head")
+    if not ready:
+        headed = next((c for c in reviews if decide(c)[0] == "counted"), None)
+        if headed:
+            detail += (f"; the comment by {headed['author']} ({headed['url']}) after the review carries a review's "
+                       "header, so it is read as a review and not as a disposition: post the disposition as a comment "
+                       "of its own")
     review.update(status="failed", detail=detail)
     return None
 

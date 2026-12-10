@@ -106,6 +106,10 @@ The checks:
   read opens nothing (retry). The refusal names the way out: who binds
   here, what the guide's line names, or, when a comment after the review
   came from an account that does not bind, that account and its comment.
+  When an account that binds wrote a comment after the review that carries
+  a review's header (a review pasted unquoted into a disposition), the
+  refusal names that comment too: it is read as a review, so the
+  disposition goes into a comment of its own.
   The command sees accounts, never roles: where every session posts through
   the repository owner's account, each of its comments binds, and the
   account split is the owner's discipline there.
