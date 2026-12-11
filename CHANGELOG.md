@@ -9,6 +9,18 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Fixed
+
+- hands: the review hook's tests no longer pass or fail by how fast the
+  machine runs. The 1.51.0 release stopped on macOS at the Auto Reviews
+  guard test, where an answer sent in two parts had to arrive inside a
+  0.2-second deadline. Every deadline a test exercises is now decided by its
+  fakes' events (an answer held until the test releases it, or a poll held
+  at its first read), a check that something did not happen waits for a
+  point the service's own order guarantees is later, and the only real-time
+  constant left is a 300-second hang guard that a working path never
+  reaches. No product code changed.
+
 ## [1.51.0] - 2026-12-11
 
 **Before upgrading:** set every aimem project's review gates record on its

@@ -18,6 +18,50 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
+# The only real-time constant of these tests: a ceiling for a wait that only a hang reaches. A working
+# path never comes near it, and no test asserts it as an expectation: each test waits for an event of
+# the service's own order (a webhook's answer, a poll's read, a file the run writes), never for time.
+HANG_GUARD = 300
+
+
+def wait_until(condition):
+    """Look again until CONDITION holds; False only when the hang guard is reached."""
+    deadline = time.monotonic() + HANG_GUARD
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(.05)  # the pace of the look, not an expectation
+    return True
+
+
+def stored_size(path):
+    """The size of PATH from its directory's listing, or None when it is not there. The file is
+    never opened: on Windows a file another process holds open cannot be replaced, and the
+    service writes its state by replacing the file, so a look by opening it would make the
+    service's write fail. An empty run state is the two bytes {}."""
+    with os.scandir(path.parent) as entries:
+        for entry in entries:
+            if entry.name == path.name:
+                return entry.stat().st_size
+    return None
+
+
+def deliver(request):
+    """Send a webhook once the receiver accepts connections, and return its answer's status. A
+    refused connection is a receiver still starting; an HTTP error is an answer and is raised."""
+    deadline = time.monotonic() + HANG_GUARD
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=HANG_GUARD) as response:
+                return response.status
+        except urllib.error.HTTPError:
+            raise
+        except urllib.error.URLError:
+            if time.monotonic() > deadline:
+                raise AssertionError('the receiver never accepted the webhook')
+            time.sleep(.05)  # the pace of the retry, not an expectation
+
+
 class FakeServer(ThreadingHTTPServer):
     """The fakes' server. A test stops the adapter at its end, sometimes with a request to the
     fake still open: that connection reset is the test's own doing, not an error to print."""
@@ -94,6 +138,13 @@ class AdapterTests(unittest.TestCase):
         blind_left = [3 if blind else 0]
         ambiguous_notes = []  # AMBIGUOUS: the notes posted on PR 3
         held, release, second_read = threading.Event(), threading.Event(), threading.Event()  # RACED
+        gate = {'armed': False}
+        cycles = []  # one entry per poll (GitHub) or sweep (Gitea) begun
+        cycle_started, cycle_go = threading.Event(), threading.Event()
+        def refuse():
+            if (refused or lost or kept) and (github or swept) and not refusal.is_set():
+                gate['armed'] = True
+            refusal.set()
         class Fake(BaseHTTPRequestHandler):
             def log_message(self, *args): pass
             def do_GET(self): self.handle_request()
@@ -103,9 +154,18 @@ class AdapterTests(unittest.TestCase):
                 path = urllib.parse.unquote(self.path.split('?')[0])
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length']))) if self.headers.get('Content-Length') else None
                 result, link = None, None
+                full = urllib.parse.unquote(self.path)
+                cycle = self.command == 'GET' and (
+                    (github and path == '/forge/search/issues' and 'label:' not in full) or
+                    (not github and path == '/forge/repos/issues/search' and 'labels=' not in full))
+                if cycle:
+                    cycles.append(1)
+                if cycle and gate['armed']:
+                    gate['armed'] = False  # the next poll or sweep begins: the refused one has ended
+                    cycle_started.set(); cycle_go.wait(HANG_GUARD)
                 if raced and self.command == 'GET' and path == '/forge/repos/owner/repo/issues/1/labels':
                     if not held.is_set():  # the first read of the request's labels waits for the test
-                        held.set(); release.wait(30)
+                        held.set(); release.wait(HANG_GUARD)
                     elif not release.is_set():
                         second_read.set()  # another caller read them while the first was held
                 if path == '/forge/search/issues':
@@ -133,7 +193,7 @@ class AdapterTests(unittest.TestCase):
                     result = [{'user': {'login': 'test-bot'}, 'body': b} for b in ambiguous_notes]
                 elif blocked and path.startswith('/forge/repos/owner/repo/issues/2/labels'):
                     if self.command == 'DELETE':  # PR 2's request label cannot be taken off: its start fails on every poll
-                        refusal.set(); self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
+                        refuse(); self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
                     result = [{'name': 'review-this', 'id': 1}]
                 elif stuck and refusal.is_set() and not cleanup.is_set() and self.command == 'DELETE' \
                         and path.startswith('/forge/repos/owner/repo/issues/1/labels/'):
@@ -144,19 +204,19 @@ class AdapterTests(unittest.TestCase):
                         and names[int(path.split('/')[-1])-1].startswith('review-this'):
                     request_deletes.append(path)
                     if len(request_deletes) == 2:  # the second request label cannot be taken off
-                        refusal.set(); self.send_response(503); self.send_header('Content-Length', '0'); self.end_headers(); return
+                        refuse(); self.send_response(503); self.send_header('Content-Length', '0'); self.end_headers(); return
                     labels.discard(names[int(path.split('/')[-1])-1]); report()  # its webhook still lists the second
                 elif (lost or kept) and not refusal.is_set() and self.command == 'DELETE' \
                         and path.startswith('/forge/repos/owner/repo/issues/1/labels/') \
                         and path.split('/')[-1] in ('review-this', '1'):
                     if lost:
                         labels.discard('review-this'); report()
-                    refusal.set(); self.send_response(503); self.send_header('Content-Length', '0'); self.end_headers(); return
+                    refuse(); self.send_response(503); self.send_header('Content-Length', '0'); self.end_headers(); return
                 elif refused and not refusal.is_set() and self.command == 'POST' and path.endswith('/issues/1/labels') \
                         and (2 in body['labels'] or 'hands-reviewing' in body['labels']):
                     # the write is stored, its answer lost: hands-reviewing is set with no run behind it
                     labels.add('hands-reviewing'); report()
-                    refusal.set(); self.send_response(503); self.send_header('Content-Length', '0'); self.end_headers(); return
+                    refuse(); self.send_response(503); self.send_header('Content-Length', '0'); self.end_headers(); return
                 elif path == '/forge/repos/owner/repo/issues/1/labels':
                     if self.command == 'POST':
                         labels.update(body['labels'] if github else (names[i-1] for i in body['labels']))
@@ -223,14 +283,7 @@ class AdapterTests(unittest.TestCase):
                                    'pull_request':{'number':1,'title':'test','labels':[{'name': n} for n in listed]}}).encode()
                 hook = urllib.request.Request(f'http://127.0.0.1:{hook_port}/hooks/gitea',data=body,
                     headers={'X-Gitea-Signature':hmac.new(b'test-only',body,hashlib.sha256).hexdigest()})
-                for _ in range(40):
-                    try:
-                        with urllib.request.urlopen(hook,timeout=2) as response: self.assertEqual(response.status,204)
-                        return
-                    except urllib.error.HTTPError:
-                        raise  # an answer, not a receiver still starting: a refused webhook fails the test
-                    except urllib.error.URLError: time.sleep(.05)
-                self.fail('the receiver never accepted the webhook')
+                self.assertEqual(deliver(hook), 204)  # an HTTP error is an answer: a refused webhook fails the test
             def send_echo():
                 try:
                     request('someone' if own == 'other' else 'test-bot', sorted(labels))
@@ -244,7 +297,7 @@ class AdapterTests(unittest.TestCase):
                 while count != len(echo_threads):
                     count = len(echo_threads)
                     for sender in echo_threads[:]:
-                        sender.join(10)
+                        sender.join(HANG_GUARD)
                     try:
                         request('someone', (), action='synchronized')
                     except BaseException as e:
@@ -253,33 +306,41 @@ class AdapterTests(unittest.TestCase):
                 echo.append(send_echo)
             try:
                 if raced:
-                    self.assertTrue(held.wait(12), 'the sweep never read the labels')
+                    self.assertTrue(held.wait(HANG_GUARD), 'the sweep never read the labels')
                     request('someone')  # the webhook of the same request
-                    if second_read.wait(1.5):  # it read them too: let its run end before the sweep goes on
-                        done.wait(12)
+                    # the receiver serves one webhook at a time: this one's answer comes after the
+                    # request's webhook was handled whole, so a read of the labels by it has happened by now
+                    request('someone', (), action='synchronized')
+                    if second_read.is_set():  # it read them too: let its run end before the sweep goes on
+                        done.wait(HANG_GUARD)
                     release.set()
                 else:
                     request('test-bot' if own == 'idle' else 'someone')
                 if outage:  # the labels were read, then the forge refused the start's write
-                    self.assertTrue(refusal.wait(12), 'the request never reached the label change')
-                    time.sleep(.5)
+                    self.assertTrue(refusal.wait(HANG_GUARD), 'the request never reached the label change')
+                    # the failed write is recorded in the request's webhook handling, which has ended once
+                    # the receiver answers a later webhook; with the sweep off, nothing writes it meanwhile
+                    settle()
                     status = json.loads((root/'forge-status-gitea.json').read_text())
                     self.assertEqual((status['ok'], status['error'], status['interval']), (False, 'HTTP 503', 0), status)
                     self.assertIsNotNone(status['since'])
                 if two:  # the start fails on the second label; the first removal's webhook comes back
-                    self.assertTrue(refusal.wait(12), 'the start never reached the second request label')
-                    time.sleep(1.5)
+                    self.assertTrue(refusal.wait(HANG_GUARD), 'the start never reached the second request label')
+                    settle()  # every webhook of the start's own label changes was handled before its answer
                     success = True
                 elif own == 'other':  # the echo by another account is served: it runs the request itself
-                    self.assertTrue(refusal.wait(12), 'the request never reached the label change')
+                    self.assertTrue(refusal.wait(HANG_GUARD), 'the request never reached the label change')
                 elif refused or lost or kept:
-                    self.assertTrue(refusal.wait(12), 'the request never reached the label change')
-                    if blind:  # a blind read is retried for about 3 s: wait for all three answers
-                        for _ in range(300):
-                            if not blind_left[0]: break
-                            time.sleep(.05)
-                        self.assertEqual(blind_left, [0], 'the labels were never read again')
-                    time.sleep(.5)  # the failed start unwinds
+                    self.assertTrue(refusal.wait(HANG_GUARD), 'the request never reached the label change')
+                    if blind:  # a blind read is retried: wait for all three answers
+                        self.assertTrue(wait_until(lambda: not blind_left[0]), 'the labels were never read again')
+                    # the failed start unwinds within the cycle or webhook that made it: the next poll or
+                    # sweep begins only after that one has ended (and waits here), and the receiver answers
+                    # a later webhook only after the request's webhook was handled whole
+                    if github or swept:
+                        self.assertTrue(cycle_started.wait(HANG_GUARD), 'no later poll or sweep came')
+                    else:
+                        settle()
                     self.assertEqual(starts, [])
                     if stuck:  # the forge refused that too: the label stays, the PR is released all the same
                         self.assertTrue(cleanup.is_set()); self.assertIn('hands-reviewing', labels)
@@ -288,21 +349,30 @@ class AdapterTests(unittest.TestCase):
                     else:
                         self.assertNotIn('hands-reviewing', labels, 'the failed start takes hands-reviewing off again (#64 item 17)')
                     if own is True:  # the webhook of the receiver's own removal is handled, and starts nothing
-                        time.sleep(1)
+                        settle()  # its answer comes after every webhook of the receiver's own changes was handled
                         self.assertEqual(starts, [], 'a label change by the receiver itself started a review')
                     labels.add('review-this')  # the user asks again
+                    cycle_go.set()  # the held poll or sweep goes on, and finds the request
                     request('test-bot' if own else 'someone')
                 if not two:
-                    success = done.wait(12)
+                    success = done.wait(HANG_GUARD)
                 if own == 'quiet' and success:  # the run has ended once its watch released the PR
-                    time.sleep(1.5)
+                    # the run's last step the test can see: its record leaves the run state file
+                    runs = root/'review-runs-gitea.json'
+                    self.assertTrue(wait_until(lambda: stored_size(runs) in (None, 2)), 'the run never ended')
                     labels.clear(); labels.add('review-this'); done.clear()
                     request('test-bot')  # asked again from the token's account
-                    success = done.wait(12)
+                    success = done.wait(HANG_GUARD)
+                if success and not outage:
+                    # the status below is the last cycle's: a cycle has run whole once the one after it
+                    # begins, so a failure recorded before now is followed by a cycle's ok
+                    begun = len(cycles)
+                    self.assertTrue(wait_until(lambda: len(cycles) >= begun + 2), 'no further poll or sweep came')
             finally:
+                cycle_go.set()
                 if echo:
                     settle()  # stopping the receiver earlier reset the last echo's connection
-                proc.terminate(); output = proc.communicate(timeout=5)[0]
+                proc.terminate(); output = proc.communicate(timeout=HANG_GUARD)[0]
                 server.shutdown(); server.server_close(); thread.join()
             self.assertTrue(success,output)
             self.assertLessEqual(len(fallback_notes), 1, 'the fallback note is posted once')
@@ -483,24 +553,16 @@ class AdapterTests(unittest.TestCase):
                                        'pull_request': {'number': 1, 'title': 'test', 'labels': [{'name': 'review-this'}]}}).encode()
                     request = urllib.request.Request(f'http://127.0.0.1:{hook_port}/hooks/gitea', data=body,
                         headers={'X-Gitea-Signature': hmac.new(b'test-only', body, hashlib.sha256).hexdigest()})
-                    for _ in range(40):
-                        try:
-                            with urllib.request.urlopen(request, timeout=2) as response: self.assertEqual(response.status, 204)
-                            break
-                        except urllib.error.HTTPError:
-                            raise  # an answer, not a receiver still starting
-                        except urllib.error.URLError: time.sleep(.05)
-                    else:
-                        self.fail('the receiver never accepted the webhook')
-                success = outcome.wait(12)
+                    self.assertEqual(deliver(request), 204)
+                success = outcome.wait(HANG_GUARD)
                 for _ in range(requests - 1):
                     if not success:
                         break
                     with guard:
                         outcome.clear(); labels.clear(); labels.add('review-this')
-                    success = outcome.wait(12)
+                    success = outcome.wait(HANG_GUARD)
             finally:
-                proc.terminate(); output = proc.communicate(timeout=5)[0]
+                proc.terminate(); output = proc.communicate(timeout=HANG_GUARD)[0]
                 server.shutdown(); server.server_close(); thread.join()
         self.assertTrue(success, output)
         self.assertEqual(errors, [], output)
@@ -625,11 +687,16 @@ class AdapterTests(unittest.TestCase):
         at_working = []  # the run state file as the request's working label is set
         starts, failures, errors = [], [], []
         posted, done, searched, attempted = threading.Event(), threading.Event(), threading.Event(), threading.Event()
+        polled = threading.Event()  # GitHub: the poll loop began, so the start's recovery has returned
         def stale():
             # HELD: the search answers as the PR stood when it was asked, after the run has ended
-            # (a search index lags; the run takes no time): only the run's own claim keeps recovery off
+            # (a search index lags; the run takes no time): only the run's own claim keeps recovery off.
+            # The run's last step the test can see: the refused label write (DOWN, the run is kept and
+            # returns), or its record leaving the run state file.
             if held:
-                (attempted if down else done).wait(10); time.sleep(.5)
+                (attempted if down else done).wait(HANG_GUARD)
+                if not down:
+                    wait_until(lambda: stored_size(runs_file) in (None, 2))
         item = {'repository_url': 'https://example.test/repos/owner/repo', 'repository': {'full_name': 'owner/repo'}, 'number': 1, 'title': 'test'}
         class Fake(BaseHTTPRequestHandler):
             def log_message(self, *args): pass
@@ -645,7 +712,9 @@ class AdapterTests(unittest.TestCase):
                     if 'label:' in query:  # the restart recovery's search for working PRs
                         items = [dict(item, labels=[{'name': n} for n in labels])] if 'hands-reviewing' in labels else []
                         stale(); searched.set()
-                    else: items = [dict(item, labels=[{'name': n} for n in labels])]
+                    else:
+                        items = [dict(item, labels=[{'name': n} for n in labels])]
+                        polled.set()
                     result = {'items': items}
                 elif path == '/forge/repos/issues/search':
                     result = [item] if 'hands-reviewing' in labels else []
@@ -701,11 +770,7 @@ class AdapterTests(unittest.TestCase):
             script = str(Path(__file__).with_name('github_review_poller.py' if github else 'review_hook.py'))
             runs_file = root / ('review-runs-github.json' if github else 'review-runs-gitea.json')
             def start(): return subprocess.Popen([sys.executable, script], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            def wait_for(condition, seconds=12):
-                for _ in range(int(seconds / .05)):
-                    if condition(): return True
-                    time.sleep(.05)
-                return False
+            wait_for = wait_until
             if held:
                 now = time.time()
                 runs_file.write_text(json.dumps({'owner/repo#1': {
@@ -714,11 +779,18 @@ class AdapterTests(unittest.TestCase):
                     'attempt': 0, 'conversation': 'conv-0', 'started': now - 7200, 'deadline': now - 4500, 'posted': True}}))
                 proc = start(); outputs = []
                 try:
-                    success = (attempted if down else done).wait(12)
+                    success = (attempted if down else done).wait(HANG_GUARD)
                     self.assertTrue(wait_for(searched.is_set), 'the service never ran its recovery')
-                    time.sleep(.5)  # the recovery would act on the PR here, from its stale search answer
+                    # the recovery would act on the PR here, from its stale search answer. The service
+                    # starts its poll loop (GitHub) or serves webhooks (Gitea) only once it has returned.
+                    if github:
+                        self.assertTrue(polled.wait(HANG_GUARD), 'the poll loop never began')
+                    else:
+                        noop = json.dumps({'action': 'synchronized', 'repository': {'full_name': 'owner/repo'}}).encode()
+                        self.assertEqual(deliver(urllib.request.Request(f'http://127.0.0.1:{hook_port}/hooks/gitea', data=noop,
+                            headers={'X-Gitea-Signature': hmac.new(b'test-only', noop, hashlib.sha256).hexdigest()})), 204)
                 finally:
-                    proc.terminate(); outputs.append(proc.communicate(timeout=5)[0])
+                    proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
                     server.shutdown(); server.server_close(); thread.join()
                 self.assertTrue(success, outputs[-1])
                 self.assertNotIn('restarted mid-run', outputs[0]); self.assertNotIn('recover error', outputs[0])
@@ -749,27 +821,19 @@ class AdapterTests(unittest.TestCase):
                     body = json.dumps({'action':'label_updated','repository':{'full_name':'owner/repo'},'pull_request':{'number':1,'title':'test','labels':[{'name':'review-this'}]}}).encode()
                     request = urllib.request.Request(f'http://127.0.0.1:{hook_port}/hooks/gitea',data=body,
                         headers={'X-Gitea-Signature':hmac.new(b'test-only',body,hashlib.sha256).hexdigest()})
-                    for _ in range(40):
-                        try:
-                            with urllib.request.urlopen(request,timeout=2) as response: self.assertEqual(response.status,204)
-                            break
-                        except urllib.error.HTTPError:
-                            raise  # an answer, not a receiver still starting
-                        except urllib.error.URLError: time.sleep(.05)
-                    else:
-                        self.fail('the receiver never accepted the webhook')
+                    self.assertEqual(deliver(request), 204)
                 def recorded():
                     try: return runs_file.is_file() and 'conv-1' in runs_file.read_text()
                     except OSError: return False
                 if broken:
                     started = wait_for(lambda: len(starts) == 1)
-                    proc.terminate(); outputs.append(proc.communicate(timeout=5)[0])
+                    proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
                     self.assertTrue(started, outputs[-1])
                     self.assertIn('run state not updated for the new request: owner/repo#1', outputs[-1])
                     self.assertEqual(labels, {'hands-reviewing'})
                     return
                 started = wait_for(lambda: len(starts) == 1 and recorded())
-                proc.terminate(); outputs.append(proc.communicate(timeout=5)[0])
+                proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
                 self.assertTrue(started, outputs[-1])
                 self.assertEqual(labels, {'hands-reviewing'})
                 record = json.loads(runs_file.read_text())['owner/repo#1']
@@ -778,13 +842,10 @@ class AdapterTests(unittest.TestCase):
                 proc = start()  # the restart: the run is re-attached, then the stale-label recovery runs
                 self.assertTrue(wait_for(searched.is_set), 'the restarted service never ran its recovery')
                 posted.set()  # the review comment lands after the restart
-                success = done.wait(12)
-                def cleared():
-                    try: return json.loads(runs_file.read_text()) == {}
-                    except (OSError, ValueError): return False
-                wait_for(cleared)  # the run logs its completion, then drops its record
+                success = done.wait(HANG_GUARD)
+                wait_for(lambda: stored_size(runs_file) == 2)  # the run logs its completion, then drops its record
             finally:
-                proc.terminate(); outputs.append(proc.communicate(timeout=5)[0])
+                proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
                 server.shutdown(); server.server_close(); thread.join()
             self.assertTrue(success, outputs[-1])
             self.assertIn('review attempt: owner/repo#1', outputs[0]); self.assertIn('conversation=conv-1', outputs[0])

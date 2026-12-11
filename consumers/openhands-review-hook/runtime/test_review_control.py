@@ -19,40 +19,54 @@ from review_runner import ForgeStatus, contact_error
 from review_runner import Runner, RunStore, limit_error, login_error, usage_limit_error, limit_finish, valid_review, config_error, recovered_head, switched, next_page, abbreviated_review, NOTE_SETTLE
 
 HEAD = 'a' * 40
+# The only real-time constant of these tests: a ceiling for a wait that only a hang reaches. A working
+# path never comes near it, and no test asserts it as an expectation; deadlines a test exercises are
+# decided by the fakes' events.
+HANG_GUARD = 300
 
 
 class FakeCanvas:
     """A stand-in for Canvas's settings read: answers every request with `status` (and `location`
-    for a redirect) after `delay` seconds, and records each request's path and headers. With
-    `trickle` set to (parts, pause), the headers go out as that many extra header lines, one per
-    pause, so the answer makes progress and still completes late. Its body is a marker that must
-    never reach review-control's answer."""
+    for a redirect), and records each request's path and headers. With `hold` set to an Event,
+    the answer waits until the test sets it, so it is late by construction whatever the
+    machine's speed. With `trickle` set to an Event, the status line goes out at once and an
+    extra header line follows every `pause` seconds until the test sets it, so the answer makes
+    progress and completes only when the test says; with `trickle` set to a number, that many
+    header lines go out, `pause` apart, and the answer completes. `asked` is set when a request
+    has arrived and `answered` when a handler has finished. Its body is a marker that must never reach review-control's answer."""
     BODY = b'{"canvas-body-marker": "never echoed"}'
 
     def __init__(self, status=401):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        self.status, self.location, self.delay, self.trickle, self.requests = status, None, 0, None, []
+        self.status, self.location, self.hold, self.trickle, self.pause, self.requests = status, None, None, None, 0.05, []
+        self.asked, self.answered = threading.Event(), threading.Event()
         fake = self
         class Answer(BaseHTTPRequestHandler):
             def do_GET(self):
                 fake.requests.append((self.path, [(k.lower(), v) for k, v in self.headers.items()]))
-                time.sleep(fake.delay)
+                fake.asked.set()
                 try:
+                    if fake.hold is not None:
+                        fake.hold.wait(HANG_GUARD)
                     self.send_response(fake.status)
                     if fake.location:
                         self.send_header('Location', fake.location)
-                    if fake.trickle:
-                        parts, pause = fake.trickle
+                    trickle = fake.trickle
+                    if trickle is not None:
                         self.flush_headers()
-                        for part in range(parts):
-                            time.sleep(pause)
+                        part = 0
+                        while not (trickle.is_set() if isinstance(trickle, threading.Event) else part >= trickle):
+                            time.sleep(fake.pause)  # the answer's pace, not an expectation
                             self.wfile.write(f'X-Part: {part}\r\n'.encode())
                             self.wfile.flush()
+                            part += 1
                     self.send_header('Content-Length', str(len(FakeCanvas.BODY)))
                     self.end_headers()
                     self.wfile.write(FakeCanvas.BODY)
                 except OSError:
-                    pass  # the caller gave up first (the timeout case)
+                    pass  # the caller gave up first (the late cases)
+                finally:
+                    fake.answered.set()
             def log_message(self, *args):
                 pass
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Answer)
@@ -107,11 +121,15 @@ class PolicyTests(unittest.TestCase):
         """The closed criterion of the guard: each row is (case, Canvas's answer, the request's
         credential headers, the site key, whether the API admits, what Canvas must have received)."""
         import socket
+        # Canvas's answer counts within a deadline no runner reaches, except where a row is about the
+        # deadline itself (below), so how fast this machine runs never decides a row
+        guard = patch.object(review_control, 'CANVAS_CHECK_SECONDS', HANG_GUARD)
+        guard.start(); self.addCleanup(guard.stop)
         server = LocalHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         status_path = '/api/review-control/status'
         def send(headers, method='GET', path=status_path, body=None):
-            raw = socket.create_connection(('127.0.0.1', server.server_port), timeout=20)
+            raw = socket.create_connection(('127.0.0.1', server.server_port), timeout=HANG_GUARD)
             try:
                 lines = ''.join(f'{k}: {v}\r\n' for k, v in headers)
                 data = body or b''
@@ -180,25 +198,39 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(target.requests, [], 'the redirect was not followed')
             finally:
                 target.close(); self.canvas.location = None
-            # a Canvas that does not answer in time, or not at all, refuses
+            # a Canvas that does not answer in time, or not at all, refuses. Each late answer is late
+            # by construction: Canvas holds it until review-control has already answered, so the
+            # result does not depend on how fast the machine runs.
             self.canvas.status = 200
             with patch.object(review_control, 'CANVAS_CHECK_SECONDS', 0.2):
-                self.canvas.delay = 1
+                self.canvas.hold, self.canvas.requests = threading.Event(), []
+                self.canvas.asked.clear(); self.canvas.answered.clear()
                 try:
                     self.assertEqual(send([wrong])[0], 401)
+                    self.assertTrue(self.canvas.asked.wait(HANG_GUARD), 'Canvas was asked, and its answer was late')
                 finally:
-                    self.canvas.delay = 0
+                    self.canvas.hold.set()
+                self.assertTrue(self.canvas.answered.wait(HANG_GUARD))
+                self.canvas.hold = None
                 # an answer that keeps making progress, each part well within the per-read timeout,
-                # but completes its headers only after the deadline: refused, at the deadline
-                self.canvas.trickle = (8, 0.15)
+                # and completes its headers only when the test says so: refused at the deadline, while
+                # Canvas is still sending (the order of events, not a number of seconds)
+                self.canvas.trickle, self.canvas.requests = threading.Event(), []
+                self.canvas.asked.clear(); self.canvas.answered.clear()
                 try:
-                    started = time.monotonic()
                     self.assertEqual(send([wrong])[0], 401)
-                    self.assertLess(time.monotonic() - started, 0.2 + 0.6, 'the answer came at the deadline, not when Canvas finished')
-                    self.canvas.trickle = (2, 0.05)  # the same answer complete within the deadline admits
-                    self.assertEqual(send([wrong])[0], 200)
+                    self.assertFalse(self.canvas.answered.is_set(), 'the answer came at the deadline, not when Canvas finished')
+                    self.assertTrue(self.canvas.asked.wait(HANG_GUARD))
                 finally:
-                    self.canvas.trickle = None
+                    self.canvas.trickle.set()
+                self.assertTrue(self.canvas.answered.wait(HANG_GUARD))
+            # the same kind of answer, complete within the deadline, admits; the deadline is one no
+            # runner reaches, so how long the parts take on this machine does not decide the result
+            self.canvas.trickle = 2
+            try:
+                self.assertEqual(send([wrong])[0], 200)
+            finally:
+                self.canvas.trickle = None
             closed = socket.socket(); closed.bind(('127.0.0.1', 0)); port = closed.getsockname()[1]; closed.close()
             for base in [f'http://127.0.0.1:{port}', 'not a url', 'http://example.invalid:port']:
                 with self.subTest(base=base), patch.dict(os.environ, {'OPENHANDS_API': base}):
@@ -363,7 +395,7 @@ class PolicyTests(unittest.TestCase):
         # first. Checked on any platform by peeking at the connection after the answer.
         import socket
         import review_control
-        unread = []
+        unread, peeked = [], threading.Event()
         class Peek(Handler):
             def finish(self):
                 super().finish()
@@ -372,13 +404,15 @@ class PolicyTests(unittest.TestCase):
                     unread.append(self.connection.recv(1, socket.MSG_PEEK))  # b'': the client closed, nothing left
                 except BlockingIOError:
                     unread.append(None)  # open, nothing waiting
+                finally:
+                    peeked.set()
         server = LocalHTTPServer(('127.0.0.1', 0), Peek)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         # more than the handler's read buffer takes with the headers (io.DEFAULT_BUFFER_SIZE), with a rest
         # that stays within the drain's bound, whatever the Python's default buffer size
         body = b'{' + b' ' * (io.DEFAULT_BUFFER_SIZE + review_control.MAX_DRAIN // 2) + b'}'
         def refused(headers):
-            raw = socket.create_connection(('127.0.0.1', server.server_port), timeout=10)
+            raw = socket.create_connection(('127.0.0.1', server.server_port), timeout=HANG_GUARD)
             try:
                 head = ''.join(f'{k}: {v}\r\n' for k, v in headers.items())
                 raw.sendall(f'PUT /api/review-control/settings HTTP/1.1\r\nHost: x\r\n{head}\r\n'.encode() + body)
@@ -405,21 +439,15 @@ class PolicyTests(unittest.TestCase):
         try:
             for name, (headers, status) in cases.items():
                 with self.subTest(name):
-                    unread.clear()
+                    unread.clear(); peeked.clear()
                     line = refused({'X-Session-API-Key': 'test-key', 'Content-Type': 'application/json', **headers})
                     self.assertIn(status, line)
-                    for _ in range(100):  # the handler's finish runs after the client has its answer
-                        if unread:
-                            break
-                        time.sleep(0.01)
+                    self.assertTrue(peeked.wait(HANG_GUARD))  # the handler's finish runs after the client has its answer
                     self.assertIn(unread, ([b''], [None]), 'no body bytes left unread at the close')
             with self.subTest('the drain is bounded'), patch.object(review_control, 'MAX_DRAIN', 1024):
-                unread.clear()
+                unread.clear(); peeked.clear()
                 refused({'X-Session-API-Key': 'test-key', 'Content-Type': 'application/json', 'Content-Length': str(len(body))})
-                for _ in range(100):
-                    if unread:
-                        break
-                    time.sleep(0.01)
+                self.assertTrue(peeked.wait(HANG_GUARD))
                 self.assertEqual(unread, [b' '], 'a body past MAX_DRAIN is left unread, not read to the end')
         finally: server.shutdown(); server.server_close(); thread.join()
 
@@ -429,7 +457,7 @@ class PolicyTests(unittest.TestCase):
         server = LocalHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         def send(method, path, body=b'', **headers):
-            connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+            connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=HANG_GUARD)
             try:
                 headers = {'X-Session-API-Key': 'test-key', 'Content-Type': 'application/json',
                            'Content-Length': str(len(body)), **headers}
@@ -851,7 +879,9 @@ class RunnerTests(unittest.TestCase):
                 labels.append(args)
             runner = Runner(api, app, set_label, profile_info or (lambda p: (p,p)),
                             fail or (lambda *args: failures.append(args)), log=logs.append,
-                            timeout=0 if timeout else 10, sleep=lambda _: None,
+                            # 10 is model time where a clock is injected; on the real clock the deadline is
+                            # a hang guard, so a stalled runner cannot reach it before the run ends
+                            timeout=0 if timeout else 10 if clock else HANG_GUARD, sleep=lambda _: None,
                             llm_ref=lambda name: (llm_refs or {}).get(name), problems=lambda s: dict(problems or {}), runs=runs,
                             note=note)
             with patch('review_runner.read_settings', **({'side_effect': settings_error} if settings_error else {'return_value': {'primary': primary, 'secondary': secondary, 'fallback': fallback}})), \
@@ -1213,7 +1243,7 @@ class RunnerTests(unittest.TestCase):
         """What a receiver finds on disk after a restart: a run whose conversation exists."""
         base = {'repo': 'owner/repo', 'num': 1, 'title': 'title', 'label': 'review-this', 'profile': 'codex-astra',
                 'choices': ['codex-astra', 'claude-opus'], 'reading': None, 'head': HEAD, 'since': '2026-09-24T00:00:00Z',
-                'attempt': 0, 'conversation': 'kept', 'started': time.time(), 'deadline': time.time() + 60}
+                'attempt': 0, 'conversation': 'kept', 'started': time.time(), 'deadline': time.time() + 86400}  # a day ahead: never late in a test
         return dict(base, **overrides)
 
     def test_run_store_round_trip_and_never_raises(self):
@@ -1247,7 +1277,7 @@ class RunnerTests(unittest.TestCase):
                              ('owner/repo', 1, '1', 0, HEAD))
             self.assertEqual((record['choices'], record['label'], record['profile']), (['codex-astra', 'claude-opus'], 'review-this', 'codex-astra'))
             self.assertIn('since', record); self.assertLessEqual(record['started'], time.time())
-            self.assertAlmostEqual(record['deadline'], record['started'] + 10, places=3)  # the fixture's timeout
+            self.assertAlmostEqual(record['deadline'], record['started'] + HANG_GUARD, places=3)  # the fixture's timeout
             self.assertEqual(store.load(), [])  # gone once the run ended
             starts, labels, failures = self.execute(quota=False, runs=store)  # a failed run is cleared as well
             self.assertTrue(failures); self.assertEqual(store.load(), [])
@@ -1359,7 +1389,7 @@ class RunnerTests(unittest.TestCase):
                     on_label()
                 labels.append(args)
             runner = Runner(api, app, set_label, lambda p: (p, p), fail or (lambda *args: failures.append(args)),
-                            log=logs.append, timeout=10, sleep=on_sleep or (lambda _: None), llm_ref=lambda name: None,
+                            log=logs.append, timeout=HANG_GUARD, sleep=on_sleep or (lambda _: None), llm_ref=lambda name: None,
                             problems=lambda s: {}, note=on_note or (lambda *args: notes.append(args)), change_identity=identity,
                             bot=bot, reviewer=reviewer)
             with patch('review_runner.read_settings', return_value={'primary': 'codex-astra', 'secondary': None, 'fallback': None}):

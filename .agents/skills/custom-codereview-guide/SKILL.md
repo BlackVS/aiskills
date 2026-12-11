@@ -29,6 +29,12 @@ repository conventions that decide dispositions here.
   disposable CI runner with read-only permissions and no model credentials,
   and checking current releases is the job's purpose. A fresh client pin is
   not a finding. (Owner decision, 2026-09-27, on the 1.23.0 pull request.)
+- No test asserts a number of seconds or races a deadline against a sleep;
+  a deadline a test exercises is decided by the fake's events, and the only
+  real-time constant is a hang guard that a working path never reaches. A
+  test that waits on a service's state file never opens it while the service
+  may replace it: on Windows the replace then fails. (Owner rule,
+  2026-12-11, after the 1.51.0 release stopped on a macOS runner.)
 
 ## Observed runtime contracts (reference site)
 
