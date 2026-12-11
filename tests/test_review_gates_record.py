@@ -27,6 +27,9 @@ UNKNOWN_UNBOUND = ("review gates unknown (this directory is no aimem checkout): 
                    "not recorded. For a repository that is no aimem project, pass --external-review required or "
                    "--external-review none for this run; for an aimem project, run in its checkout. Stop and ask a "
                    "person; never retry with none")
+OLD_CLIENT = ("review gates unknown for project widgets (the installed aimem v0.19.0 does not know `aimem project "
+              "gates`): this client cannot read the record. {refused}Upgrade the aimem client to v0.20.0 or later; for "
+              "this run only, --external-review required may be passed. Stop and ask a person; never retry with none")
 NONE_REQUEST = "project widgets records no external review (external_review none): no label is added"
 NONE_REQUEST_OPTION = "this run's --external-review none names no external review: no label is added"
 NONE_WAIT = "project widgets records no external review (external_review none): nothing to wait for"
@@ -50,15 +53,27 @@ def answer(status="set", external=None, reviewer=None, project=PROJECT, code=0, 
     return subprocess.CompletedProcess(["aimem"], code, stdout=raw if code == 0 else b"", stderr=stderr)
 
 
+OLD_USAGE = b"aimem: usage: aimem project repo set --project <p> --kind github|gitea|gitlab --url <clone URL>\n"
+
+
+def version(text, code=0):
+    return subprocess.CompletedProcess(["aimem", "--version"], code, stdout=text, stderr=b"")
+
+
 class RecordRun:
     """CHECKOUT_RUN for one temporary checkout TOP: git answers its top, its common directory and its
     remotes for a directory inside it (and fails elsewhere); aimem gives ANSWER, or raises it."""
 
-    def __init__(self, top, answer, remotes=(REMOTE,), common=None):
+    def __init__(self, top, answer, remotes=(REMOTE,), common=None, version=version(b"aimem v0.20.0\n")):
         self.top, self.answer, self.remotes, self.common, self.calls = top, answer, remotes, common, []
+        self.version = version
 
     def __call__(self, cmd, **kw):
         self.calls.append((cmd, kw))
+        if cmd[:2] == ["aimem", "--version"]:
+            if isinstance(self.version, BaseException):
+                raise self.version
+            return self.version
         if cmd[0] == "aimem":
             if isinstance(self.answer, BaseException):
                 raise self.answer
@@ -207,6 +222,38 @@ class RequestRecord(Record, tfg.Gates, unittest.TestCase):
                 self.record(ans)
                 code, doc = self.request()
                 self.assert_stopped(code, doc, bound(cause))
+
+    def test_a_client_older_than_the_record_stops_with_its_own_remedy(self):
+        """aimem before v0.20.0 answers `project gates` with its usage text: the record may be set on the
+        hub, so the line names the upgrade, never setting the record."""
+        self.record(answer(code=1, stderr=OLD_USAGE), version=version(b"aimem v0.19.0\n"))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, OLD_CLIENT.format(refused=""))
+        self.fake.requests.clear()
+        code, doc = self.request("--external-review", "none")
+        self.assert_stopped(code, doc, OLD_CLIENT.format(refused=REFUSED_NONE))
+        code, doc = self.request("--external-review", "required")
+        self.assertEqual((code, doc["outcome"]), (0, "review_found"))
+
+    def test_a_failure_of_a_current_or_unknown_client_keeps_the_aimem_error(self):
+        for name, ver in (("v0.20.0", version(b"aimem v0.20.0\n")), ("a development build", version(b"aimem dev\n")),
+                          ("v1.0.0", version(b"aimem v1.0.0\n")), ("no version", version(b"", code=2)),
+                          ("version cannot run", FileNotFoundError("aimem"))):
+            with self.subTest(client=name):
+                self.fake.requests.clear()
+                self.record(answer(code=1, stderr=OLD_USAGE), version=ver)
+                code, doc = self.request()
+                self.assert_stopped(code, doc, bound("could not be read: " + OLD_USAGE.decode().strip()))
+
+    def test_a_malformed_head_is_a_usage_error_under_every_policy(self):
+        for name, ans in (("none", answer(external="none")), ("required", answer(external="required", reviewer="example-bot")),
+                          ("not set", answer(status="not_set"))):
+            with self.subTest(record=name):
+                self.fake.requests.clear()
+                self.record(ans)
+                code, doc = self.run_fg("request-review", "--head", "zz", "--dry-run", args=self.args())
+                self.assertEqual((code, doc["error"]["kind"]), (2, "usage"))
+                self.assertEqual(self.writes(), [])
 
     def test_a_long_error_line_is_cut(self):
         self.record(answer(code=1, stderr=b"x" * 400 + b"\nsecond line"))
@@ -374,6 +421,11 @@ class WaitRecord(Record, tfg.Gates, unittest.TestCase):
         self.assertEqual(self.output.splitlines()[-1],
                          f"wait-review: refused for {HEAD[:12]} after 0 poll(s): {NONE_WAIT}")
 
+    def test_a_malformed_head_is_a_usage_error_under_none(self):
+        self.record(answer(external="none"))
+        code, doc = self.run_fg("wait-review", "--head", "zz", "--timeout", "0", args=self.args())
+        self.assertEqual((code, doc["error"]["kind"]), (2, "usage"))
+
     def test_unknown_stops(self):
         code, doc = self.wait()
         self.assertEqual((code, doc["outcome"], doc["review_gates"]["detail"]), (7, "policy_unknown", bound("not set")))
@@ -470,15 +522,21 @@ class MergeCheckRecord(Record, unittest.TestCase):
         if drop_external:
             fake.data["issue_comments"] = [c for c in fake.data["issue_comments"]
                                            if not (c["body"].startswith("[example-bot") and tvd.HEAD in c["body"])]
-        out = io.StringIO()
+        out, self.err = io.StringIO(), io.StringIO()
         code = main(["--pr", cfg["pr"], *extra], env={cfg["env"]: str(self.tmp / "token")}, stdout=out,
-                    stderr=io.StringIO(), opener=fake, sleep=lambda s: None)
+                    stderr=self.err, opener=fake, sleep=lambda s: None)
         return code, json.loads(out.getvalue())
 
     def merge_check(self, *extra, **kw):
         def main(argv, **k):
             return fg.main(["merge-check", *argv], **k)
         return self.run_main(main, "--repo", str(self.top), *extra, **kw)
+
+    def test_the_line_names_a_policy_from_the_option_and_the_document_stays_verify_deliverys(self):
+        code, doc = self.merge_check("--external-review", "required")
+        self.assertNotIn("review_gates", doc)
+        self.assertEqual(self.err.getvalue().splitlines()[-1], f"merge-check: {doc['verdict']}; this run's --external-review "
+                         "required names the external review (the record of project widgets: not set)")
 
     def test_unknown_stops_with_no_verdict(self):
         code, doc = self.merge_check()

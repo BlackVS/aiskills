@@ -732,14 +732,6 @@ def check_wait_args(args, kind):
         raise vd.UsageError(f"--interval must be at least {MIN_INTERVAL} seconds")
     if args.timeout < 0:
         raise vd.UsageError("--timeout must not be negative")
-    patterns = dict(args.reviews)
-    if args.wait_for not in patterns:
-        raise vd.UsageError("--wait-for names a review that is not configured (see --review)")
-    if (kind != "github" and not args.trust_any_author and args.wait_for not in args.review_authors):
-        raise vd.UsageError(f"an author allowlist is required on {'GitLab' if kind == 'gitlab' else 'Gitea'}: give "
-                            f"--review-author {args.wait_for}=LOGIN (or --trust-any-author where only trusted accounts can comment)")
-    args.wait_pattern = (args.wait_for, patterns[args.wait_for])
-    args.review_headers = list(patterns.values())
     try:
         args.failure = re.compile(args.failure_pattern)
     except re.error:
@@ -752,6 +744,18 @@ def check_wait_args(args, kind):
         args.review_after = when
     if getattr(args, "variant", None) is not None and not PROFILE.fullmatch(args.variant):
         raise vd.UsageError("--variant must be a profile name: letters, digits, '.', '_' and '-'")
+
+
+def check_wait_reviews(args, kind):
+    """The review to wait for, on the reviews configured once the project's policy is applied."""
+    patterns = dict(args.reviews)
+    if args.wait_for not in patterns:
+        raise vd.UsageError("--wait-for names a review that is not configured (see --review)")
+    if (kind != "github" and not args.trust_any_author and args.wait_for not in args.review_authors):
+        raise vd.UsageError(f"an author allowlist is required on {'GitLab' if kind == 'gitlab' else 'Gitea'}: give "
+                            f"--review-author {args.wait_for}=LOGIN (or --trust-any-author where only trusted accounts can comment)")
+    args.wait_pattern = (args.wait_for, patterns[args.wait_for])
+    args.review_headers = list(patterns.values())
 
 
 # ---------------------------------------------------------------- requesting the external review
@@ -1089,6 +1093,9 @@ AIMEM_TIMEOUT = 30  # seconds for `aimem project gates show --json` to answer
 MAX_RECORD = 1 << 20  # bytes of aimem's answer read; a longer one is not an answer
 MAX_CAUSE = 300  # characters of aimem's error line repeated in the stop line
 BINDING = ".aimem.json"
+GATES_SINCE = (0, 20, 0)  # the first aimem client that knows `aimem project gates`
+CLIENT_VERSION = re.compile(r"aimem v(\d+)\.(\d+)\.(\d+)\b")
+OLD_CLIENT = "the installed aimem {} does not know `aimem project gates`"
 # A forge account name as aimem's record holds it (internal/reviewgates): letters, digits, '.', '_'
 # and '-', at most 100 characters, an optional [bot] suffix.
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:\[bot\])?")
@@ -1219,6 +1226,9 @@ def read_gates_record(env, where, project):
     except (OSError, subprocess.SubprocessError) as e:
         return None, None, f"could not be read: aimem cannot run ({type(e).__name__})"
     if p.returncode != 0:
+        version = client_version(env, where)
+        if version and version < GATES_SINCE:
+            return None, None, OLD_CLIENT.format("v" + ".".join(map(str, version)))
         lines = (p.stderr or b"").decode("utf-8", "replace").strip().splitlines()
         line = lines[0] if lines else f"aimem exited {p.returncode}"
         return None, None, "could not be read: " + (line[:MAX_CAUSE] + "..." if len(line) > MAX_CAUSE else line)
@@ -1231,6 +1241,17 @@ def read_gates_record(env, where, project):
     return state[0], state[1], None
 
 
+def client_version(env, where):
+    """The installed aimem client's version as (major, minor, patch) from `aimem --version`; None when it
+    cannot run or names no release (a development build)."""
+    try:
+        p = CHECKOUT_RUN(["aimem", "--version"], cwd=where, env=dict(env), capture_output=True, timeout=AIMEM_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = CLIENT_VERSION.match((p.stdout or b"")[:200].decode("utf-8", "replace").strip()) if p.returncode == 0 else None
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
 def unknown_line(project, cause, refused_none=False):
     """The one stop line of every command that reads the record and found no answer."""
     if project is False:  # no aimem checkout: the no-aimem path names the policy by option
@@ -1239,6 +1260,12 @@ def unknown_line(project, cause, refused_none=False):
                 "this run; for an aimem project, run in its checkout. Stop and ask a person; never retry with none")
     who = f"project {project}" if project else "this checkout's project"
     name = project or "P"
+    if cause.startswith(OLD_CLIENT.split("{}")[0]):  # the record may well be set: this client cannot read it
+        return (f"review gates unknown for {who} ({cause}): this client cannot read the record. "
+                + ("This run's --external-review none is refused: only the record says none for an aimem project. "
+                   if refused_none else "")
+                + f"Upgrade the aimem client to v{'.'.join(map(str, GATES_SINCE))} or later; for this run only, "
+                "--external-review required may be passed. Stop and ask a person; never retry with none")
     return (f"review gates unknown for {who} ({cause}): whether an external review is done is not recorded. "
             + ("This run's --external-review none is refused: only the record says none for an aimem project. "
                if refused_none else "")
@@ -1284,6 +1311,20 @@ def no_external_line(policy, what):
     who = (f"project {policy['project']} records no external review (external_review none)"
            if policy["source"] == "record" else "this run's --external-review none names no external review")
     return f"{who}: {what}"
+
+
+def policy_note(policy):
+    """What the summary line says of a policy that is not the plain record's required: none, and a
+    policy named by --external-review rather than by a record. None for the record's required."""
+    if not policy or "external_review" not in policy:
+        return None
+    if policy["external_review"] == "none":
+        return no_external_line(policy, "the local review and CI decide")
+    if policy["source"] != "option":
+        return None
+    where = (f"the record of project {policy['project']}: {policy.get('record')}" if policy.get("project")
+             else "no aimem checkout")
+    return f"this run's --external-review required names the external review ({where})"
 
 
 def policy_stop(command, args, kind, owner, repo, number, unknown):
@@ -2265,9 +2306,9 @@ def summary(command, doc):
         held = sorted({r["review"] for r in doc["owner_risk"]})
         return (f"gates: ready for a person's merge only at {doc['pr']['head_sha']}: OWNER-RISK in review "
                 + ", ".join(held) + "; no merge follows from this answer by itself: ask the person")
-    policy = next((c.get("policy") for c in doc["checks"] if c["name"] == "reviews" and c.get("policy")), None)
-    if policy:
-        reasons.append(policy)
+    note = policy_note(doc.get("review_gates"))
+    if note:
+        reasons.append(note)
     return f"gates: {doc['status']} at {doc['pr']['head_sha'][:12]}" + (": " + "; ".join(reasons) if reasons else "")
 
 
@@ -2304,7 +2345,7 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
         except vd.UsageError:
             net = Words([])
         stdout, stderr = Scrubbed(stdout, net), Scrubbed(stderr, net)
-    token = None
+    token = args = None
     try:
         try:
             args = build_parser().parse_args(argv)
@@ -2339,6 +2380,8 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
             return code
         kind, api_base, owner, repo, number, token = resolve(args, env, run)
         args.policy = unknown = None
+        if command in ("wait-review", "request-review"):
+            check_wait_args(args, kind)  # a usage error is one with or without a policy
         if command in POLICY_COMMANDS:
             args.policy, unknown = review_policy(args, env, kind, api_base, owner, repo)
             if unknown and command != "gates":
@@ -2356,10 +2399,10 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
                 stderr.write(summary(command, doc) + "\n")
                 return EXIT_NOT_READY
         if command in ("wait-review", "request-review"):
-            check_wait_args(args, kind)
+            check_wait_reviews(args, kind)
         forge = vd.make_forge(token, kind, api_base, owner, repo, opener, sleep)
         if command == "merge-check":
-            doc, code = vd.deliver(args, forge, kind, owner, repo, number)
+            doc, code = vd.deliver(args, forge, kind, owner, repo, number)  # verify-delivery's document, as it is
         elif command == "gates":
             try:
                 doc, code = gates(args, forge, kind, owner, repo, number)
@@ -2378,6 +2421,9 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
         doc, code = error_doc(command, e)
     vd.emit(doc, stdout, token)
     line = summary(command, doc) if command else f"forge-gates: {doc['error']['message']}"
+    note = policy_note(getattr(args, "policy", None)) if command == "merge-check" else None
+    if note:  # the document stays verify-delivery's; the line says where its reviews came from
+        line += f"; {note}"
     if token and len(token) >= 8:
         line = line.replace(token, "***")
     stderr.write(line + "\n")

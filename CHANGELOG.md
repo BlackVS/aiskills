@@ -50,6 +50,8 @@ content fixes inside existing skills. The current version is in `VERSION`.
   - **Unknown** (the record is not set, aimem is not installed, or the
     answer cannot be read): each command stops with the new exit 7
     (`policy_unknown`) and one line that names the command a person runs.
+    An aimem client older than v0.20.0 (by `aimem --version`) gets its own
+    line: upgrade the client; the record may well be set on the hub.
     Stop and ask; never retry with none.
 
   The new option `--external-review required|none` names the policy for one
@@ -71,6 +73,12 @@ content fixes inside existing skills. The current version is in `VERSION`.
   `--external-review` is given. Before, they required both reviews there.
   Pass `--external-review required` to keep that behavior for a repository
   that is no aimem project.
+
+**Before upgrading:** after this release, every aimem project whose review
+gates record is not set stops these four commands with exit 7, and so does
+an aimem client older than v0.20.0. Set each project's record on its hub
+(`aimem project gates set`), and bring the clients to aimem v0.20.0 or
+later, before hosts take this release.
 
 ## [1.50.3] - 2026-12-05
 

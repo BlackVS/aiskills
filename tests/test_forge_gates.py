@@ -1883,7 +1883,8 @@ class OwnerLinesContract(Gates):
         self.assertEqual((code, doc["status"]), (0, "ready"))
         self.assertFalse({"owner_risk", "owner_rounds"} & set(doc))
         self.assertEqual(self.guide_reads(), [], "the guide is read only for a rounds line that needs it")
-        self.assertEqual(self.output.strip().splitlines()[-1], f"gates: ready at {HEAD[:12]}")
+        self.assertEqual(self.output.strip().splitlines()[-1], f"gates: ready at {HEAD[:12]}: this run's "
+                         "--external-review required names the external review (no aimem checkout)")
 
 
 class GitHubOwnerLines(OwnerLinesContract, unittest.TestCase):

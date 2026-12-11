@@ -84,6 +84,12 @@ from the hub directly.
   - A person sets the record on the hub host:
     `aimem project gates set --project P --external required --reviewer LOGIN`,
     or `--external none`.
+- **A client too old to read it.** When the read fails and
+  `aimem --version` names a release before v0.20.0, the record may well be
+  set on the hub; this client cannot read it. The command stops with exit 7
+  and a line that says to upgrade the aimem client, not to set the record.
+  A development build, a release of v0.20.0 or later and a client whose
+  version cannot be read keep aimem's own error as the cause.
 
 `--external-review required|none` names the policy for one run:
 
