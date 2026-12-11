@@ -1817,7 +1817,8 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
 def apply_external_review(args, policy, reviewer=None):
     """Set the reviews that must be READY from a project's external review POLICY, applied to what the
     caller configured (resolve keeps it in args.configured). A caller's own --review set must name a review
-    local, and under none none named external. none: the reviews without the one named
+    local, and under none none named external. Under either policy a --required-reviews below the
+    reviews it leaves is a usage error. none: the reviews without the one named
     external (when the caller named no reviews of its own), so the local review alone. required: every
     configured review, one of them named external; a --required-reviews below that would read fewer
     reviews than the policy and is a usage error. REVIEWER, the account the policy names for the
@@ -1832,7 +1833,10 @@ def apply_external_review(args, policy, reviewer=None):
         raise UsageError("no external review is done (external_review none): --review configures a review named external")
     if policy == "none":
         specs = compiled if named else [(name, pat) for name, pat in compiled if name != "external"]
-        required = len(specs) if required is None else min(required, len(specs))
+        if required is not None and required < len(specs):  # the rule required has: the policy reads them all
+            raise UsageError(f"no external review is done (external_review none): --required-reviews {required} "
+                             f"would read fewer than the {len(specs)} reviews it leaves")
+        required = len(specs)
     elif policy == "required":
         specs = compiled
         if "external" not in {name for name, _ in specs}:

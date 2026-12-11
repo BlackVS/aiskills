@@ -54,9 +54,12 @@ content fixes inside existing skills. The current version is in `VERSION`.
     line: upgrade the client; the record may well be set on the hub.
     Stop and ask; never retry with none.
 
-  The checkout's remotes are compared with the forge the requests go to
-  (the `--api-base` host, under its URL root), and a git that fails in the
-  lookup is the unknown stop, never "no checkout". `request-review` waits
+  The checkout's remotes are compared with the forge the requests go to:
+  an http or https remote on the `--api-base` host and port, under its URL
+  root; an SSH remote on its host. A git that fails in the lookup is the
+  unknown stop, never "no checkout". Under either policy a
+  `--required-reviews` below the reviews the policy leaves is a usage
+  error. `request-review` waits
   only for the external review; the record governs `wait-review` only when
   it waits for `external`.
 

@@ -7,6 +7,7 @@ a temporary checkout and aimem's record read, and the forge is the fake the cont
 Run: python3 -m unittest tests/test_review_gates_record.py
 """
 import io, json, os, pathlib, shutil, subprocess, tempfile, unittest
+from unittest import mock
 
 from tests import test_forge_gates as tfg
 from tests import test_verify_delivery as tvd
@@ -290,6 +291,14 @@ class RequestRecord(Record, tfg.Gates, unittest.TestCase):
         code, doc = self.request("--external-review", "required", where=self.top / "sub")
         self.assertEqual((code, doc["outcome"]), (0, "review_found"), "required by option is accepted there")
 
+    def test_gates_names_a_failed_lookup_in_its_summary(self):
+        """(a) of external return 2: required by option after a failed lookup says the lookup failed."""
+        self.record(answer(external="none"), git_fails={("rev-parse", "--show-toplevel"): 128})
+        (self.top / "sub").mkdir(exist_ok=True)
+        code, doc = self.run_fg("gates", "--external-review", "required", args=self.args(where=self.top / "sub"))
+        self.assertIn("this run's --external-review required names the external review (no aimem checkout read: "
+                      "git exited 128)", self.output)
+
     def test_an_answer_with_a_member_given_twice_is_unreadable(self):
         """B6: two review_gates members (required, then none) never read as the last one."""
         doubled = (b'{"project": "widgets", "status": "set", "review_gates": {"external_review": "required", '
@@ -297,7 +306,9 @@ class RequestRecord(Record, tfg.Gates, unittest.TestCase):
         nested = (b'{"project": "widgets", "status": "set", "review_gates": {"external_review": "none", '
                   b'"external_review": "none"}}')
         deep = b'{"project": "widgets", "x": ' + b"[" * 100000 + b"]" * 100000 + b"}"
-        for name, raw in (("two review_gates", doubled), ("a nested name twice", nested), ("nested too deep", deep)):
+        nan = (b'{"project": "widgets", "status": "set", "review_gates": {"external_review": "none"}, "x": NaN}')
+        for name, raw in (("two review_gates", doubled), ("a nested name twice", nested), ("nested too deep", deep),
+                          ("NaN in an unused member", nan), ("Infinity", nan.replace(b"NaN", b"-Infinity"))):
             with self.subTest(case=name):
                 self.fake.requests.clear()
                 self.record(answer(raw=raw))
@@ -647,9 +658,6 @@ class MergeCheckRecord(Record, unittest.TestCase):
         self.assertEqual(([r["review"] for r in reviews["reviews"]], code), (["local"], 0), json.dumps(reviews))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ForgeDestination(Record, unittest.TestCase):
     """B2 and B3: the remotes are compared with the forge the requests go to, under its URL root."""
@@ -681,6 +689,11 @@ class ForgeDestination(Record, unittest.TestCase):
             with self.subTest(remote=remote):
                 policy, unknown = self.policy("acme/widgets#42", base, kind=kind, remotes=(remote,))
                 self.assertEqual((policy and policy["external_review"], unknown), ("none", None))
+
+    def test_the_stop_names_a_port_that_is_not_443(self):
+        policy, unknown = self.policy("acme/widgets#42", "https://git.example.org:9443/git/api/v1",
+                                      remotes=("https://git.example.org/acme/widgets.git",))
+        self.assertEqual(unknown["cause"], "the checkout is not a clone of git.example.org:9443/git/acme/widgets")
 
     def test_the_root_is_not_a_wildcard(self):
         policy, unknown = self.policy("acme/widgets#42", "https://gitlab.example.org/git/api/v4", kind="gitlab",
@@ -720,9 +733,9 @@ class CustomReviewSets(unittest.TestCase):
         self.assertEqual(([n for n, _ in args.reviews], args.required_reviews), (["local"], 1))
 
 
-def argparse_args(reviews):
+def argparse_args(reviews, *extra):
     """verify-delivery's arguments with the caller's own --review set, resolved as its main resolves them."""
-    argv = ["--pr", "acme/widgets#42", "--anonymous"]
+    argv = ["--pr", "acme/widgets#42", "--anonymous", *extra]
     for r in reviews:
         argv += ["--review", r]
     parser = vd.argparse.ArgumentParser()
@@ -730,3 +743,117 @@ def argparse_args(reviews):
     args = parser.parse_args(argv)
     vd.resolve(args, {})
     return args
+
+
+# The remote forms, by whether they name the repository acme/widgets on the forge the requests go to.
+# (API base, remote, match). The description's table is this one.
+REMOTE_FORMS = [
+    # no URL root: https://git.example.org/api/v1 (host git.example.org, port 443)
+    ("https://git.example.org/api/v1", "https://git.example.org/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "https://git.example.org/acme/widgets", True),
+    ("https://git.example.org/api/v1", "https://git.example.org/acme/widgets/", True),
+    ("https://git.example.org/api/v1", "https://git.example.org/acme/widgets.git/", True),
+    ("https://git.example.org/api/v1", "HTTPS://Git.Example.ORG/Acme/Widgets.GIT", True),
+    ("https://git.example.org/api/v1", "https://user@git.example.org/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "https://user:secret@git.example.org/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "https://git.example.org:443/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "https://git.example.org/acme/widgets.git?x=1#top", True),
+    ("https://git.example.org/api/v1", "https://git.example.org:8443/acme/widgets.git", False),
+    ("https://git.example.org/api/v1", "http://git.example.org/acme/widgets.git", False),
+    ("https://git.example.org/api/v1", "ssh://git@git.example.org/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "ssh://git@git.example.org:2222/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "git@git.example.org:acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "git.example.org:acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "git+ssh://git@git.example.org/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "ssh+git://git@git.example.org/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "SSH://git@git.example.org/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "https://git.example.org:/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "git@git.example.org:2222/acme/widgets.git", False),
+    ("https://git.example.org/api/v1", "https://git.example.org./acme/widgets.git", False),
+    ("https://Git.Example.ORG/api/v1", "https://git.example.org/acme/widgets.git", True),
+    ("https://git.example.org/api/v1", "git://git.example.org/acme/widgets.git", False),
+    ("https://git.example.org/api/v1", "file:///srv/git/acme/widgets.git", False),
+    ("https://git.example.org/api/v1", "/srv/git/acme/widgets.git", False),
+    ("https://git.example.org/api/v1", "https://other.example.org/acme/widgets.git", False),
+    ("https://git.example.org/api/v1", "https://git.example.org/acme/widgets-fork.git", False),
+    ("https://git.example.org/api/v1", "https://git.example.org/other/acme/widgets.git", False),
+    ("https://git.example.org/api/v1", "https://git.example.org/acme//widgets.git", False),
+    ("https://git.example.org/api/v1", "https://git.example.org:notaport/acme/widgets.git", False),
+    # an API on another port: https://git.example.org:9443/api/v1
+    ("https://git.example.org:9443/api/v1", "https://git.example.org:9443/acme/widgets.git", True),
+    ("https://git.example.org:9443/api/v1", "https://git.example.org:8443/acme/widgets.git", False),
+    ("https://git.example.org:9443/api/v1", "https://git.example.org/acme/widgets.git", False),
+    ("https://git.example.org:9443/api/v1", "ssh://git@git.example.org:22/acme/widgets.git", True),
+    # an API over http: http://git.example.org/api/v1 (port 80)
+    ("http://git.example.org/api/v1", "http://git.example.org/acme/widgets.git", True),
+    ("http://git.example.org/api/v1", "https://git.example.org/acme/widgets.git", False),
+    # a URL root: https://example.org/git/api/v4
+    ("https://example.org/git/api/v4", "https://example.org/git/acme/widgets.git", True),
+    ("https://example.org/git/api/v4/", "https://example.org/git/acme/widgets.git", True),
+    ("https://example.org/git/api/v4", "https://example.org/GIT/acme/widgets.git", True),
+    ("https://example.org/git/api/v4", "https://example.org/acme/widgets.git", False),
+    ("https://example.org/git/api/v4", "https://example.org/other/acme/widgets.git", False),
+    ("https://example.org/git/api/v4", "git@example.org:acme/widgets.git", True),
+    ("https://example.org/git/api/v4", "git@example.org:git/acme/widgets.git", True),
+    ("https://example.org/git/api/v4", "ssh://git@example.org/git/acme/widgets.git", True),
+    ("https://example.org/git/api/v4", "ssh://git@example.org/other/acme/widgets.git", False),
+    ("https://example.org/a/b/api/v4", "https://example.org/a/b/acme/widgets.git", True),
+    ("https://example.org/a/b/api/v4", "https://example.org/b/acme/widgets.git", False),
+    # GitHub: the API host names github.com
+    ("https://api.github.com", "https://github.com/acme/widgets.git", True),
+    ("https://api.github.com", "git@github.com:acme/widgets.git", True),
+    ("https://api.github.com", "https://api.github.com/acme/widgets.git", False),
+    ("https://api.github.com", "https://github.example.org/acme/widgets.git", False),
+    # GitHub Enterprise: /api/v3 is no URL root
+    ("https://ghe.example.org/api/v3", "https://ghe.example.org/acme/widgets.git", True),
+    # an IPv6 host
+    ("https://[::1]:3000/api/v1", "https://[::1]:3000/acme/widgets.git", True),
+    ("https://[::1]:3000/api/v1", "https://[::1]/acme/widgets.git", False),
+    ("https://[::1]:3000/api/v1", "git@[::1]:acme/widgets.git", False),
+]
+
+
+class RemoteForms(unittest.TestCase):
+    """B1 of external return 2: the comparison is closed over the table of remote forms."""
+
+    def test_every_form(self):
+        for api, remote, match in REMOTE_FORMS:
+            with self.subTest(api=api, remote=remote):
+                key = fg.pr_repo(None, "gitea", api, "acme", "widgets")
+                with mock.patch.object(fg, "git_line", return_value=f"remote.origin.url {remote}"):
+                    self.assertEqual(fg.clone_of(".", key), match)
+
+    def test_one_matching_remote_among_others(self):
+        key = fg.pr_repo(None, "gitea", "https://git.example.org/api/v1", "acme", "widgets")
+        out = "remote.fork.url https://git.example.org:8443/acme/widgets.git\nremote.origin.url git@git.example.org:acme/widgets.git"
+        with mock.patch.object(fg, "git_line", return_value=out):
+            self.assertTrue(fg.clone_of(".", key))
+
+
+class PolicyThreshold(unittest.TestCase):
+    """B2 of external return 2: under either policy, --required-reviews below the reviews it leaves is
+    a usage error, so a custom set under none needs every review READY."""
+    LOCAL = r"\[oh-code-review review\] reviewed at head (?P<sha>[0-9a-f]{7,40})"
+    QA = r"\[qa review\] reviewed at head (?P<sha>[0-9a-f]{7,40})"
+
+    def test_none_with_a_threshold_below_the_set(self):
+        args = argparse_args([f"local={self.LOCAL}", f"qa={self.QA}"], "--required-reviews", "1")
+        with self.assertRaises(vd.UsageError) as e:
+            vd.apply_external_review(args, "none", None)
+        self.assertEqual(str(e.exception), "no external review is done (external_review none): --required-reviews 1 "
+                                           "would read fewer than the 2 reviews it leaves")
+
+    def test_none_with_the_whole_set(self):
+        for extra in ([], ["--required-reviews", "2"]):
+            args = argparse_args([f"local={self.LOCAL}", f"qa={self.QA}"], *extra)
+            vd.apply_external_review(args, "none", None)
+            self.assertEqual(args.required_reviews, 2)
+
+    def test_none_with_the_default_set(self):
+        args = argparse_args([], "--required-reviews", "1")
+        vd.apply_external_review(args, "none", None)
+        self.assertEqual(([n for n, _ in args.reviews], args.required_reviews), (["local"], 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

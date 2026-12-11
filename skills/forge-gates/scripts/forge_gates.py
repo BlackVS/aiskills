@@ -1175,47 +1175,79 @@ def bound_project(binding):
     return project if isinstance(project, str) and project.strip() else None
 
 
-def repo_key(url):
-    """(host, path) of a forge repository URL or a git remote URL (https, ssh, or user@host:path),
-    lowercased, without a trailing .git or slash; None for anything else."""
+WEB_PORTS = {"https": 443, "http": 80}
+
+
+def remote_key(url):
+    """What a git remote URL names, for the comparison with the forge the requests go to:
+    ("web", host, port, path) for an http or https URL, the port filled in from its scheme;
+    ("ssh", host, None, path) for an ssh:// (git+ssh://, ssh+git://) URL or the scp-like user@host:path.
+    The user part is dropped; host and path are lowercased, the path without its slashes at either end
+    and a trailing .git. None for any other form (git://, file://, a local path, a malformed port): it
+    matches nothing."""
     url = (url or "").strip()
     if "://" in url:
         parts = urllib.parse.urlsplit(url)
+        scheme = parts.scheme.lower()
+        try:
+            port = parts.port
+        except ValueError:
+            return None
+        if scheme in WEB_PORTS:
+            kind, port = "web", port or WEB_PORTS[scheme]
+        elif scheme in ("ssh", "git+ssh", "ssh+git"):  # git's three spellings of an ssh URL
+            kind, port = "ssh", None
+        else:
+            return None
         host, path = parts.hostname, parts.path
     else:
         m = re.fullmatch(r"(?:[^@/\s]+@)?([^:/\s]{2,}):(?!/)(\S+)", url)
         if not m:
             return None
-        host, path = m.group(1), m.group(2)
+        kind, host, port, path = "ssh", m.group(1), None, m.group(2)
     path = (path or "").strip("/")
     if path.lower().endswith(".git"):
         path = path[:-4]
-    return (host.lower(), path.strip("/").lower()) if host and path else None
+    path = path.strip("/").lower()
+    return (kind, host.lower(), port, path) if host and path else None
 
 
 def pr_repo(args, kind, api_base, owner, repo):
-    """(host, owner/repo, root) of the repository the requests go to: the API base's host (GitHub's API
-    host names github.com) and the path the forge is served under (a GitLab or Gitea under a relative
-    URL root, a GitHub Enterprise at /api/v3), never the pull request URL's host."""
+    """(host, port, owner/repo, root) of the repository the requests go to: the API base's host and
+    port (GitHub's API host names github.com) and the path the forge is served under (a GitLab or Gitea
+    under a relative URL root, a GitHub Enterprise at /api/v3), never the pull request URL's host."""
     parts = urllib.parse.urlsplit(api_base or "")
     host = (parts.hostname or "").lower()
+    try:
+        port = parts.port or WEB_PORTS.get(parts.scheme.lower())
+    except ValueError:
+        port = None
     if host == "api.github.com":
         host = "github.com"
     root = re.sub(r"/api/v[0-9]+/?$", "", parts.path or "").strip("/").lower()
-    return host, f"{owner}/{repo}".lower(), root
+    return host, port, f"{owner}/{repo}".lower(), root
 
 
 def clone_of(where, key):
-    """Whether one of the checkout's remotes names the repository KEY (host, path, root): its path, or
-    its path under the forge's URL root (an https clone of a forge served under a relative root)."""
-    host, path, root = key
-    wanted = {(host, path)} | ({(host, f"{root}/{path}")} if root else set())
+    """Whether one of the checkout's remotes names the repository KEY (host, port, path, root). A web
+    remote (http, https) names it on the same host and port, under the forge's URL root when it has
+    one. An SSH remote names it on the same host, with or without the root: SSH serves no URL root."""
+    host, port, path, root = key
+    rooted = f"{root}/{path}" if root else path
     out = git_line(where, "config", "--get-regexp", r"^remote\..*\.url$")
     for line in (out or "").splitlines():
         _, _, url = line.partition(" ")
-        if repo_key(url) in wanted:
+        k = remote_key(url)
+        if k is None or k[1] != host:
+            continue
+        if (k[0] == "web" and k[2] == port and k[3] == rooted) or (k[0] == "ssh" and k[3] in {path, rooted}):
             return True
     return False
+
+
+def no_constant(name):
+    """NaN, Infinity and -Infinity are not JSON: an answer that carries one is unreadable."""
+    raise ValueError(f"{name} is not JSON")
 
 
 def unique_members(pairs):
@@ -1231,7 +1263,7 @@ def record_state(raw, project):
     """(state, reviewer) from aimem's answer RAW for PROJECT: required with its account, none, or
     not_set; None for anything else, which is no answer."""
     try:
-        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_members)
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_members, parse_constant=no_constant)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(doc, dict) or doc.get("project") != project:
@@ -1336,7 +1368,9 @@ def review_policy(args, env, kind, api_base, owner, repo):
     if not project:
         cause = f"its {BINDING} names no project"
     elif not clone_of(where, pr_repo(args, kind, api_base, owner, repo)):
-        cause = f"the checkout is not a clone of {pr_repo(args, kind, api_base, owner, repo)[0]}/{owner}/{repo}"
+        host, port, _, root = pr_repo(args, kind, api_base, owner, repo)
+        where_to = host if port == 443 else f"{host}:{port}"
+        cause = f"the checkout is not a clone of {where_to}/{root + '/' if root else ''}{owner}/{repo}"
     else:
         state, reviewer, cause = read_gates_record(env, where, project)
     if state:
@@ -1365,8 +1399,10 @@ def policy_note(policy):
         return no_external_line(policy, "the local review and CI decide")
     if policy["source"] != "option":
         return None
-    where = (f"the record of project {policy['project']}: {policy.get('record')}" if policy.get("project")
-             else "no aimem checkout")
+    if policy.get("project"):
+        where = f"the record of project {policy['project']}: {policy.get('record')}"
+    else:  # a failed lookup is not a confirmed absence: name it
+        where = f"no aimem checkout read: {policy['record']}" if policy.get("record") else "no aimem checkout"
     return f"this run's --external-review required names the external review ({where})"
 
 

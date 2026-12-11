@@ -60,11 +60,18 @@ from the hub directly.
 - **The checkout.** It is the aimem project whose `.aimem.json` governs the
   directory, found as aimem finds it: the nearest one up to the top of the
   checkout, or a linked worktree's main checkout. One of the checkout's git
-  remotes must name `owner/repo` on the forge the requests go to: the host
-  of `--api-base` (GitHub's API host stands for github.com), never only the
-  pull request URL's host. Under a forge served below a relative URL root
-  (`https://HOST/ROOT/api/v4`), an https remote `https://HOST/ROOT/owner/repo`
-  matches too. Otherwise the checkout does not answer for this pull request.
+  remotes must name `owner/repo` on the forge the requests go to, never only
+  on the pull request URL's host:
+  - an http or https remote on the host and port of `--api-base` (the port
+    filled in from the scheme on both sides; GitHub's API host stands for
+    github.com), under the API's URL root when it has one
+    (`https://HOST/ROOT/api/v4` needs `https://HOST/ROOT/owner/repo`);
+  - an SSH remote (`ssh://`, `git+ssh://`, `ssh+git://` or `user@HOST:path`)
+    on the same host, with or without the root, since SSH serves no URL root;
+  - nothing else (`git://`, `file://`, a local path, a malformed port).
+  Host, root and path compare without letter case, without the user part,
+  and without a trailing slash or `.git`. Otherwise the checkout does not
+  answer for this pull request.
   - git saying "not a git repository" means no checkout. A git that fails
     otherwise or does not answer in 60 seconds is the unknown answer: the
     binding may be there.
@@ -116,7 +123,9 @@ Against a set record that says required:
 
 A caller's own `--review` set under any policy must name a review `local`;
 under required also one named `external`; under none a set that names
-`external` is a usage error.
+`external` is a usage error. Under either policy a `--required-reviews`
+below the number of reviews the policy leaves is a usage error, so every
+review of the set must be READY.
 
 `--wait-for`: `request-review` asks for the external review, so its
 `--wait-for` must be `external` (else a usage error). The record governs
