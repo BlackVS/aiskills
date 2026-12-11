@@ -33,6 +33,23 @@ def transient(error):
     return isinstance(error, (OSError, http.client.HTTPException))
 
 
+def longer_wait(name, default, log=lambda line: print(line, flush=True)):
+    """A wait the environment variable NAME may lengthen, never shorten: unset, it is DEFAULT.
+    A value that is not a finite number, or is smaller than DEFAULT, is ignored with one log
+    line and DEFAULT is used. Meant for tests on a slow runner; a real host does not set it."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = None
+    if value is None or value != value or value in (float('inf'), float('-inf')) or value < default:
+        log(f'{name} ignored: {raw!r} is not a number of seconds at least {default}; using {default}')
+        return default
+    return value
+
+
 def retried(call, attempts=3, delay=1.0, sleep=time.sleep):
     """CALL's result, trying again after a transient error (1 s, then 2 s by default): for
     reads and idempotent writes only, since a write that timed out may still have happened.

@@ -33,13 +33,15 @@ class FakeCanvas:
     extra header line follows every `pause` seconds until the test sets it, so the answer makes
     progress and completes only when the test says; with `trickle` set to a number, that many
     header lines go out, `pause` apart, and the answer completes. `asked` is set when a request
-    has arrived and `answered` when a handler has finished. Its body is a marker that must never reach review-control's answer."""
+    has arrived, `completed` only when a handler has written its whole answer, and `answered` when a
+    handler has finished, completed or not (a caller that closed the connection ends it early). Its
+    body is a marker that must never reach review-control's answer."""
     BODY = b'{"canvas-body-marker": "never echoed"}'
 
     def __init__(self, status=401):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.status, self.location, self.hold, self.trickle, self.pause, self.requests = status, None, None, None, 0.05, []
-        self.asked, self.answered = threading.Event(), threading.Event()
+        self.asked, self.completed, self.answered = threading.Event(), threading.Event(), threading.Event()
         fake = self
         class Answer(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -63,6 +65,7 @@ class FakeCanvas:
                     self.send_header('Content-Length', str(len(FakeCanvas.BODY)))
                     self.end_headers()
                     self.wfile.write(FakeCanvas.BODY)
+                    fake.completed.set()
                 except OSError:
                     pass  # the caller gave up first (the late cases)
                 finally:
@@ -116,6 +119,33 @@ class PolicyTests(unittest.TestCase):
         self.canvas.close()
         self.env.stop()
         self.temp.cleanup()
+
+    def test_canvas_check_waits_its_budget_and_counts_no_late_answer(self):
+        # The wire cases show a trickling answer refused; this one shows the budget on a clock the
+        # test owns: the worker is waited for the whole CANVAS_CHECK_SECONDS less the time already
+        # spent, and an answer that completes after the deadline does not admit, even a 200.
+        budget = review_control.CANVAS_CHECK_SECONDS
+        now, waits = [100.0], []
+        class Answer:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+        class Opener:
+            def open(self, request, timeout): return Answer()
+        def run(answer_at):
+            class Worker:
+                def __init__(self, target, daemon): self.target = target
+                def start(self): now[0] += 1.5  # time spent before the wait begins
+                def join(self, timeout):
+                    waits.append(timeout)
+                    now[0] = answer_at; self.target()
+            headers = http.client.HTTPMessage(); headers['X-Session-API-Key'] = 'k'
+            now[0] = 100.0
+            with patch.object(review_control.time, 'monotonic', lambda: now[0]),                  patch.object(review_control.threading, 'Thread', Worker),                  patch.object(review_control.urllib.request, 'build_opener', lambda *handlers: Opener()):
+                return review_control.canvas_admits(headers)
+        self.assertTrue(run(100.0 + budget))  # complete at the deadline
+        self.assertFalse(run(100.0 + budget + 0.001))  # complete just after it
+        self.assertEqual(waits, [budget - 1.5, budget - 1.5])
 
     def test_review_control_admits_whom_canvas_admits_and_no_one_else(self):
         """The closed criterion of the guard: each row is (case, Canvas's answer, the request's
@@ -216,10 +246,13 @@ class PolicyTests(unittest.TestCase):
                 # and completes its headers only when the test says so: refused at the deadline, while
                 # Canvas is still sending (the order of events, not a number of seconds)
                 self.canvas.trickle, self.canvas.requests = threading.Event(), []
-                self.canvas.asked.clear(); self.canvas.answered.clear()
+                self.canvas.asked.clear(); self.canvas.completed.clear(); self.canvas.answered.clear()
                 try:
                     self.assertEqual(send([wrong])[0], 401)
-                    self.assertFalse(self.canvas.answered.is_set(), 'the answer came at the deadline, not when Canvas finished')
+                    # Canvas completes its answer only after the trickle is stopped below, whatever the
+                    # timing; `answered` is no such mark, since review-control's worker ends the
+                    # connection on its own (a read timeout, or more header lines than it takes)
+                    self.assertFalse(self.canvas.completed.is_set(), 'the answer came at the deadline, not when Canvas finished')
                     self.assertTrue(self.canvas.asked.wait(HANG_GUARD))
                 finally:
                     self.canvas.trickle.set()
@@ -395,6 +428,10 @@ class PolicyTests(unittest.TestCase):
         # first. Checked on any platform by peeking at the connection after the answer.
         import socket
         import review_control
+        # the drain's own time limit is a product constant of one second; a delayed handler could
+        # end the drain on it with body bytes still unread, so the test gives it the hang guard
+        drain_limit = patch.object(review_control, 'DRAIN_SECONDS', HANG_GUARD)
+        drain_limit.start(); self.addCleanup(drain_limit.stop)
         unread, peeked = [], threading.Event()
         class Peek(Handler):
             def finish(self):
@@ -822,6 +859,20 @@ class ForgeStatusTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_a_wait_setting_only_lengthens_the_wait(self):
+        from review_runner import longer_wait
+        cases = [(None, 20, []), ('300', 300.0, []), ('20', 20.0, []), ('many', 20, ['ignored']),
+                 ('nan', 20, ['ignored']), ('inf', 20, ['ignored']), ('5', 20, ['ignored']), ('-1', 20, ['ignored'])]
+        for raw, want, logged in cases:
+            with self.subTest(raw):
+                lines = []
+                env = {} if raw is None else {'TEST_WAIT_SECONDS': raw}
+                with patch.dict(os.environ, env):
+                    if raw is None: os.environ.pop('TEST_WAIT_SECONDS', None)
+                    self.assertEqual(longer_wait('TEST_WAIT_SECONDS', 20, log=lines.append), want)
+                self.assertEqual(len(lines), len(logged), lines)
+                if logged: self.assertIn('TEST_WAIT_SECONDS ignored', lines[0])
+
     def execute(self, quota=True, selected='codex-astra', both_fail=False, changed=False, timeout=False, completed_first=False, error_events=None, settings_error=None, problems=None,
                 finished=False, comment_after_calls=None, clock=None,
                 primary='codex-astra', fallback='claude-opus', secondary=None, llm_refs=None, explicit=False,

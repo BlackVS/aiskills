@@ -65,7 +65,7 @@ import hmac
 import json
 import re
 from review_policy import requested_profiles
-from review_runner import recovered_head, next_page, patch_identity, retried
+from review_runner import recovered_head, next_page, patch_identity, retried, longer_wait
 from review_runner import ForgeStatus, Runner, RunStore, contact_error
 import os
 import threading
@@ -118,7 +118,8 @@ in_flight = set()
 lock = threading.Lock()
 own_login = None  # the account behind TOKEN, read once (see own_change)
 own_writes = {}  # (repo, num) -> times of counted label writes whose webhook is still due
-OWN_WINDOW = 60  # seconds within which a label write's webhook is expected
+OWN_WINDOW = longer_wait("REVIEW_OWN_WINDOW_SECONDS", 60)  # seconds within which a label write's webhook is expected
+FORGE_READ_SECONDS = longer_wait("REVIEW_FORGE_READ_SECONDS", 20)  # one forge request's socket timeout
 counting = threading.local()  # .on while a request's start, or its failure report, runs in this thread
 
 
@@ -193,7 +194,7 @@ def api(path, method="GET", data=None):
             },
         )
         def fetch(req=req):
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req, timeout=FORGE_READ_SECONDS) as r:
                 return r.read(), r.headers.get("Link")
         # A read is tried again after a transient error (a brief forge outage); a write is
         # not, since one that timed out may still have happened.
@@ -319,6 +320,7 @@ def run_review(repo, num, title, label, profile, resume=None):
         with lock:
             own_writes.pop((repo, num), None)
             in_flight.discard((repo, num))
+        print(f"review released: {repo}#{num}", flush=True)
 
 
 def resume_runs():

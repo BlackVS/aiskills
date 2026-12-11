@@ -273,9 +273,23 @@ class AdapterTests(unittest.TestCase):
                 PROMPT_FILE=str(root/'prompt'), WORKSPACES_DIR='/tmp/reviews', REVIEW_POLL_SECONDS='1',
                 GITHUB_OWNER='owner', GITHUB_REPOS='owner/repo', REVIEW_ORG='owner',
                 BOT_NAME='test-bot', MARKER='[test-bot review]', POLL_SECONDS='1', HOOK_PORT=str(hook_port),
-                SWEEP_MINUTES='0' if outage else '0.02', REVIEW_RUNS_DIR=str(root), PYTHONUNBUFFERED='1')
+                SWEEP_MINUTES='0' if outage else '0.02', REVIEW_RUNS_DIR=str(root), PYTHONUNBUFFERED='1',
+                # the receiver's forge read timeout and its window for the webhooks of its own label
+                # writes are lengthened to the hang guard: a retry of a held read, or an echo delivered
+                # late, is then an outcome of the fake's events, not of the runner's speed
+                REVIEW_FORGE_READ_SECONDS=str(HANG_GUARD), REVIEW_OWN_WINDOW_SECONDS=str(HANG_GUARD))
             script = 'github_review_poller.py' if github else 'review_hook.py'
             proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name(script))],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            lines, line_added = [], threading.Condition()
+            def read_output():
+                for line in proc.stdout:
+                    with line_added: lines.append(line); line_added.notify_all()
+            reader = threading.Thread(target=read_output, daemon=True); reader.start()
+            def logged(text):
+                """The service printed TEXT, waited for under the hang guard. A test that waits on a
+                log line depends on its text: an edit of the line fails the test here."""
+                with line_added:
+                    return line_added.wait_for(lambda: any(text in line for line in lines), HANG_GUARD)
             def request(sender='someone', listed=('review-this',), action='label_updated'):
                 if github or (swept and not raced):
                     return  # the poller, or the sweep, finds the request label on its own
@@ -357,9 +371,8 @@ class AdapterTests(unittest.TestCase):
                 if not two:
                     success = done.wait(HANG_GUARD)
                 if own == 'quiet' and success:  # the run has ended once its watch released the PR
-                    # the run's last step the test can see: its record leaves the run state file
-                    runs = root/'review-runs-gitea.json'
-                    self.assertTrue(wait_until(lambda: stored_size(runs) in (None, 2)), 'the run never ended')
+                    # nothing on the wire follows the release: the service says so in its output
+                    self.assertTrue(logged('review released: owner/repo#1'), 'the run never released the PR')
                     labels.clear(); labels.add('review-this'); done.clear()
                     request('test-bot')  # asked again from the token's account
                     success = done.wait(HANG_GUARD)
@@ -372,7 +385,7 @@ class AdapterTests(unittest.TestCase):
                 cycle_go.set()
                 if echo:
                     settle()  # stopping the receiver earlier reset the last echo's connection
-                proc.terminate(); output = proc.communicate(timeout=HANG_GUARD)[0]
+                proc.terminate(); proc.wait(timeout=HANG_GUARD); reader.join(HANG_GUARD); output = ''.join(lines)
                 server.shutdown(); server.server_close(); thread.join()
             self.assertTrue(success,output)
             self.assertLessEqual(len(fallback_notes), 1, 'the fallback note is posted once')
@@ -684,10 +697,11 @@ class AdapterTests(unittest.TestCase):
         head = 'a' * 40
         names = ['review-this', 'hands-reviewing', 'hands-reviewed']
         labels = {'hands-reviewing'} if held else set() if boundary or broken else {'review-this'}
-        at_working = []  # the run state file as the request's working label is set
+        at_working = []  # the run state file's size as the request's working label is set (never opened)
         starts, failures, errors = [], [], []
         posted, done, searched, attempted = threading.Event(), threading.Event(), threading.Event(), threading.Event()
         polled = threading.Event()  # GitHub: the poll loop began, so the start's recovery has returned
+        watched = threading.Event()  # the new conversation's first watch read, which follows its saved record
         def stale():
             # HELD: the search answers as the PR stood when it was asked, after the run has ended
             # (a search index lags; the run takes no time): only the run's own claim keeps recovery off.
@@ -725,7 +739,7 @@ class AdapterTests(unittest.TestCase):
                 elif path == '/forge/repos/owner/repo/issues/1/labels':
                     if self.command == 'POST':
                         if boundary and (2 in body['labels'] or 'hands-reviewing' in body['labels']):
-                            at_working.append(runs_file.read_text() if runs_file.is_file() else '')
+                            at_working.append(stored_size(runs_file))
                         labels.update(body['labels'] if github else (names[i-1] for i in body['labels']))
                         if 'hands-reviewed' in labels and 'hands-reviewing' not in labels: done.set()  # the swap is complete
                     result = [{'name': n, 'id': names.index(n)+1} for n in labels]
@@ -743,6 +757,7 @@ class AdapterTests(unittest.TestCase):
                 elif path == '/api/conversations':
                     starts.append(body); result = {'id': 'conv-' + str(len(starts))}
                 elif path.startswith('/api/conversations/'):
+                    if path == '/api/conversations/conv-1': watched.set()
                     result = {'execution_status': 'running'}
                 else: errors.append((self.command, path))
                 payload = json.dumps(result).encode()
@@ -778,6 +793,16 @@ class AdapterTests(unittest.TestCase):
                     'choices': ['codex-astra'], 'reading': None, 'head': head, 'since': '2026-01-01T00:00:00Z',
                     'attempt': 0, 'conversation': 'conv-0', 'started': now - 7200, 'deadline': now - 4500, 'posted': True}}))
                 proc = start(); outputs = []
+                # DOWN: after the refused label write the run keeps its record and ends; nothing of it
+                # reaches the forge or Canvas again, so the test waits for the service's own log line.
+                # The test depends on that line's text: an edit of it fails here, loudly.
+                lines, kept = [], threading.Event()
+                def read_output():
+                    for line in proc.stdout:
+                        lines.append(line)
+                        if 'posted review kept for the next start: owner/repo#1' in line: kept.set()
+                reader = threading.Thread(target=read_output, daemon=True)
+                if down: reader.start()
                 try:
                     success = (attempted if down else done).wait(HANG_GUARD)
                     self.assertTrue(wait_for(searched.is_set), 'the service never ran its recovery')
@@ -789,8 +814,14 @@ class AdapterTests(unittest.TestCase):
                         noop = json.dumps({'action': 'synchronized', 'repository': {'full_name': 'owner/repo'}}).encode()
                         self.assertEqual(deliver(urllib.request.Request(f'http://127.0.0.1:{hook_port}/hooks/gitea', data=noop,
                             headers={'X-Gitea-Signature': hmac.new(b'test-only', noop, hashlib.sha256).hexdigest()})), 204)
+                    if down:
+                        self.assertTrue(kept.wait(HANG_GUARD), 'the service never logged that it kept the posted review')
                 finally:
-                    proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
+                    proc.terminate()
+                    if down:
+                        proc.wait(timeout=HANG_GUARD); reader.join(HANG_GUARD); outputs.append(''.join(lines))
+                    else:
+                        outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
                     server.shutdown(); server.server_close(); thread.join()
                 self.assertTrue(success, outputs[-1])
                 self.assertNotIn('restarted mid-run', outputs[0]); self.assertNotIn('recover error', outputs[0])
@@ -822,9 +853,6 @@ class AdapterTests(unittest.TestCase):
                     request = urllib.request.Request(f'http://127.0.0.1:{hook_port}/hooks/gitea',data=body,
                         headers={'X-Gitea-Signature':hmac.new(b'test-only',body,hashlib.sha256).hexdigest()})
                     self.assertEqual(deliver(request), 204)
-                def recorded():
-                    try: return runs_file.is_file() and 'conv-1' in runs_file.read_text()
-                    except OSError: return False
                 if broken:
                     started = wait_for(lambda: len(starts) == 1)
                     proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
@@ -832,7 +860,9 @@ class AdapterTests(unittest.TestCase):
                     self.assertIn('run state not updated for the new request: owner/repo#1', outputs[-1])
                     self.assertEqual(labels, {'hands-reviewing'})
                     return
-                started = wait_for(lambda: len(starts) == 1 and recorded())
+                # the run file is read once, after the process ended: a read while the service replaces
+                # it can make that replacement fail on Windows
+                started = watched.wait(HANG_GUARD)
                 proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
                 self.assertTrue(started, outputs[-1])
                 self.assertEqual(labels, {'hands-reviewing'})
@@ -858,7 +888,7 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(json.loads(runs_file.read_text()), {})  # nothing left to resume
             if boundary:
                 self.assertEqual(len(at_working), 1, at_working)
-                self.assertNotIn('posted', at_working[0], 'the held run outlived the new request\'s label change')
+                self.assertIn(at_working[0], (None, 2), 'the held run outlived the new request\'s label change')
 
     def test_github_adapter_resumes_after_restart(self): self.run_restart(True)
     def test_gitea_adapter_resumes_after_restart(self): self.run_restart(False)
