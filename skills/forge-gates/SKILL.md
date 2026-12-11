@@ -48,6 +48,71 @@ association).
 Each command prints one JSON document on stdout and one summary line on
 stderr.
 
+### The project's review gates record
+
+`request-review`, `wait-review`, `gates` and `merge-check` first decide
+whether the pull request needs an external review, and from which account.
+They take it from the review gates record of the aimem project whose checkout
+they run in: the current directory, or `--repo DIR`. They read the record
+only through `aimem project gates show --json` (aimem 0.20.0 or later), never
+from the hub directly.
+
+- **The checkout.** It is the aimem project whose `.aimem.json` governs the
+  directory, found as aimem finds it: the nearest one up to the top of the
+  checkout, or a linked worktree's main checkout. One of the checkout's git
+  remotes must name the pull request's host and `owner/repo`. Otherwise the
+  checkout does not answer for this pull request.
+- **required.** The external review is required, and it counts only from the
+  account the record names. A review from another account is listed in
+  `ignored` with "author not allowed". The account is also the allowlist that
+  Gitea and GitLab need, so `--review-author external=LOGIN` is not needed
+  there.
+- **none.**
+  - `request-review` refuses and adds no label: "project P records no
+    external review (external_review none): no label is added" (exit 3).
+  - `wait-review` has nothing to wait for (exit 3, no poll).
+  - `gates` and `merge-check` require the local review alone. `gates`
+    reports the external reviews it did not count in
+    `review_gates.not_counted`.
+- **Unknown.** The record is not set, aimem is not installed, its answer
+  cannot be read, or the checkout does not match. The command stops with
+  exit 7 (`policy_unknown`) and the one line in `review_gates.detail`.
+  - Nothing is read on the forge and nothing is written. `gates` alone
+    still reports its other checks, as information.
+  - **On exit 7, stop and ask a person.** Never retry with
+    `--external-review none`.
+  - A person sets the record on the hub host:
+    `aimem project gates set --project P --external required --reviewer LOGIN`,
+    or `--external none`.
+
+`--external-review required|none` names the policy for one run:
+
+- **In an aimem checkout whose record is set,** it must agree with the
+  record, or the run is a usage error (exit 2).
+- **In an aimem checkout whose record is unknown,** `required` is accepted.
+  `none` is refused with exit 7: only the record says none for an aimem
+  project.
+- **In a directory that is no aimem checkout** (no `.aimem.json` governs
+  it), both values are accepted. This is the path for a repository that is
+  no aimem project. Without the option, such a directory stops with exit 7
+  too. Pass `--external-review required` for both reviews, as before.
+
+Against a set record that says required:
+- a `--review-author external=` naming another account is a usage error;
+- so is `--trust-any-author`;
+- so is a `--required-reviews` below the configured reviews, or a `--review`
+  set without a review named `external`.
+
+Every answer carries `review_gates`:
+- `external_review`, `external_reviewer`, `source` (`record` or `option`)
+  and `project`;
+- or, when unknown, `status`, `cause` and `detail`.
+
+**A stated limit.** The record's account cannot tell the external
+reviewer's comment from a comment that a session posts from the same account.
+Where both post from one account, the header of the comment is all that
+separates them.
+
 ### request-review
 
 Requests the external review of `--head` (the full 40-digit SHA you pushed)
@@ -359,8 +424,9 @@ commit the clone lacks ("fetch it").
 ### merge-check
 
 Exactly the document and exit code `verify-delivery` produces for the same
-options: use it after the merge, before recording the pull request as
-delivered. That includes `--ci-repaired-by SHA` and its verdict
+options, with the required reviews taken from the project's review gates
+record (above): use it after the merge, before recording the pull request as
+delivered. Under an unknown record it stops with exit 7 and gives no verdict. That includes `--ci-repaired-by SHA` and its verdict
 `confirmed_after_repair` (exit 0), passed through unchanged.
 
 ### post-review
@@ -603,6 +669,11 @@ What the check does not do:
 | `record-review` | recorded | (none) | (none) | usage error (not a commit of the repository) |
 | `pre-push` | the push may go | refused: a head without a clean record, a session link, or a private word on a public remote | (none) | usage error |
 | `install-hook`, `uninstall-hook` | installed, updated, removed, or absent | refused: a hook it did not write, or a shared hooks path without the flag | (none) | usage error |
+
+`request-review`, `wait-review`, `gates` and `merge-check` also exit 7
+(`policy_unknown`) when the project's review gates record does not say
+whether an external review is done. Stop and ask a person; never retry with
+`--external-review none`.
 
 `gates` has two more: exit 5 (`person_merge_only`) when the head is otherwise
 ready but a counted review carries an `OWNER-RISK:` line. No merge follows

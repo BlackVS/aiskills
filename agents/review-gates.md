@@ -301,6 +301,17 @@ Pull request lifecycle:
 External reviewer labels (hands / OpenHands, where deployed — org-wide on the
 Gitea orgs a hands site covers, and on GitHub repos hands polls):
 
+- **Whether a project has an external review at all** is the project's
+  review gates record in aimem (`aimem project gates show`, or the MCP tool
+  `project_review_gates`), never an agent's memory of a prompt.
+  - **required:** the external review is requested and counted only from the
+    account the record names.
+  - **none:** nobody reviews from outside. Never add the request label, and
+    the local review and CI decide.
+  - **not set, or it cannot be read:** the answer is unknown. Ask the person,
+    and never read it as none.
+  forge-gates reads the record itself: it refuses the label under none and
+  stops with exit 7 when the answer is unknown (its SKILL.md says how).
 - To REQUEST an external review of a PR, add the **`review-this`** label;
   where the `forge-gates` skill is installed, its `request-review --head
   <full SHA>` adds it after checking every rule below, then waits for the

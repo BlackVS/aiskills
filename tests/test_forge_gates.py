@@ -27,6 +27,28 @@ GLOBAL_TOKEN = "synthetic-global-override-token"
 START = datetime.datetime(2026, 9, 27, 13, 0, tzinfo=datetime.timezone.utc)  # the wait starts here
 
 
+def no_checkout(cmd, **kw):
+    """CHECKOUT_RUN for a directory that is no checkout, on a machine without aimem: git fails, and
+    aimem is not found. The tests that read the review gates record replace it with a RecordRun."""
+    if cmd[0] == "aimem":
+        raise FileNotFoundError("aimem")
+    return subprocess.CompletedProcess(cmd, 128, stdout=b"", stderr=b"fatal: not a git repository")
+
+
+_saved_checkout_run = []
+
+
+def setUpModule():
+    """No test reads this machine's checkout or its aimem: the record comes from a fake, and the
+    contract tests name today's policy (both reviews) through the no-aimem path's option."""
+    _saved_checkout_run.append(fg.CHECKOUT_RUN)
+    fg.CHECKOUT_RUN = no_checkout
+
+
+def tearDownModule():
+    fg.CHECKOUT_RUN = _saved_checkout_run.pop()
+
+
 def stamp(minutes):
     """An API timestamp MINUTES after the start of the wait (negative: before it)."""
     return (START + datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -131,9 +153,12 @@ class Gates:
            "gitlab": "https://gitlab.example.org/api/v4"}
     PR = {"github": "https://github.com/acme/widgets/pull/42", "gitea": "https://git.example.org/acme/widgets/pulls/42",
           "gitlab": "https://gitlab.example.org/acme/widgets/-/merge_requests/42"}
-    ARGS = {"github": [], "gitea": ["--api-base", "https://git.example.org/api/v1",
-                                    "--review-author", "local=author", "--review-author", "external=maintainer"],
-            "gitlab": ["--review-author", "local=author", "--review-author", "external=maintainer"]}
+    # --external-review required: these directories are no aimem checkout, and the policy is today's (both reviews)
+    ARGS = {"github": ["--external-review", "required"],
+            "gitea": ["--api-base", "https://git.example.org/api/v1", "--review-author", "local=author",
+                      "--review-author", "external=maintainer", "--external-review", "required"],
+            "gitlab": ["--review-author", "local=author", "--review-author", "external=maintainer",
+                       "--external-review", "required"]}
     ENV = {"github": "GITHUB_TOKEN_FILE", "gitea": "GITEA_TOKEN_FILE", "gitlab": "GITLAB_TOKEN_FILE"}
 
     def setUp(self):
@@ -2209,7 +2234,8 @@ class GiteaGates(ScopeDecisionGates, GatesContract, unittest.TestCase):
         self.assertEqual((code, self.review_of(doc)["status"]), (3, "not_ready"))
 
     def test_wait_needs_an_author_allowlist(self):
-        code, doc = self.run_fg("wait-review", "--head", HEAD, args=["--api-base", self.API["gitea"]])
+        code, doc = self.run_fg("wait-review", "--head", HEAD,
+                                args=["--api-base", self.API["gitea"], "--external-review", "required"])
         self.assertEqual(code, 2)
         self.assertIn("--review-author external=LOGIN", doc["error"]["message"])
 
@@ -2366,8 +2392,8 @@ class Credentials(Gates, unittest.TestCase):
 
     def main_with(self, pr, *extra, env=None):
         out, err = io.StringIO(), io.StringIO()
-        code = fg.main(["gates", "--pr", pr, *extra], env={} if env is None else env, stdout=out, stderr=err,
-                       opener=self.fake, run=self.gh)
+        code = fg.main(["gates", "--pr", pr, "--external-review", "required", *extra], env={} if env is None else env,
+                       stdout=out, stderr=err, opener=self.fake, run=self.gh)
         self.assertNotIn(CLI_TOKEN, out.getvalue() + err.getvalue())
         return code, json.loads(out.getvalue())
 
@@ -2460,7 +2486,8 @@ class MergeCheck(unittest.TestCase):
 
     def both(self, forge, edit=None, extra=()):
         cfg = tvd.FORGES[forge]
-        argv = ["--pr", cfg["pr"], *cfg["args"], *cfg.get("authors", []), *extra]
+        # the same policy for both: verify-delivery takes it as an option, and no aimem checkout is here
+        argv = ["--pr", cfg["pr"], *cfg["args"], *cfg.get("authors", []), "--external-review", "required", *extra]
         env = {cfg["env"]: str(self.tmp / "token")}
         results = []
         for main, args in ((vd.main, argv), (fg.main, ["merge-check", *argv])):

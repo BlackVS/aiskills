@@ -36,6 +36,41 @@ content fixes inside existing skills. The current version is in `VERSION`.
   name the way out: who binds, what the guide's line holds, and the account
   of a later comment that does not bind. `merge-check` and verify-delivery
   read such a review as not READY, as before.
+- forge-gates and verify-delivery: a project's review gates record decides
+  whether its pull requests need an external review, and from which
+  account. `request-review`, `wait-review`, `gates` and `merge-check` read
+  it through `aimem project gates show --json` (aimem 0.20.0 or later) in
+  the aimem checkout they run in. One of its git remotes must name the pull
+  request's repository.
+  - **required:** the external review counts only from the account the
+    record names.
+  - **none:** `request-review` refuses and adds no label (exit 3),
+    `wait-review` has nothing to wait for (exit 3), and `gates` and
+    `merge-check` require the local review alone.
+  - **Unknown** (the record is not set, aimem is not installed, or the
+    answer cannot be read): each command stops with the new exit 7
+    (`policy_unknown`) and one line that names the command a person runs.
+    Stop and ask; never retry with none.
+
+  The new option `--external-review required|none` names the policy for one
+  run:
+  - against a set record it must agree;
+  - in an aimem checkout without an answer, only `required` is accepted:
+    only the record says none for an aimem project;
+  - outside an aimem checkout, both values are accepted.
+
+  verify-delivery on its own reads no aimem and takes the same option; its
+  default stays both reviews. The review-gates block and the
+  external-review-labels reference say the same in words, so an agent
+  without the tools asks instead of labelling.
+
+### Changed
+
+- forge-gates: `request-review`, `wait-review`, `gates` and `merge-check`
+  in a directory that no `.aimem.json` governs now stop with exit 7 unless
+  `--external-review` is given. Before, they required both reviews there.
+  Pass `--external-review required` to keep that behavior for a repository
+  that is no aimem project.
 
 ## [1.50.3] - 2026-12-05
 

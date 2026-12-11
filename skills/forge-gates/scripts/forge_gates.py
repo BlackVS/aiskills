@@ -21,7 +21,9 @@ Prints one JSON document on stdout and one summary line on stderr. Exit codes: g
 wait-review 0 review found, 3 the wait ended otherwise, 4 timeout;
 merge-check verify-delivery's; post-review 0 posted (or, with --dry-run, would post), 3
 refused, 4 not posted for a forge error; request-review as wait-review once the label is on, 3
-refused, 4 the label write failed or its answer was lost, 0 with --dry-run; 2 usage error. See SKILL.md.
+refused, 4 the label write failed or its answer was lost, 0 with --dry-run; 2 usage error. request-review,
+wait-review, gates and merge-check exit 7 when the project's review gates record does not say whether an
+external review is done (stop and ask a person). See SKILL.md.
 """
 import base64, copy, datetime, http.client, json, os, pathlib, re, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -35,6 +37,7 @@ except ImportError:
 EXIT_READY, EXIT_USAGE, EXIT_NOT_READY, EXIT_PENDING = 0, 2, 3, 4
 EXIT_PERSON_MERGE = 5  # gates: ready but for a counted review's OWNER-RISK: line; no merge follows by itself
 EXIT_SCOPE_DECISION = 6  # gates: a review at the head returned it for a scope change only (SCOPE-DECISION:)
+EXIT_POLICY_UNKNOWN = 7  # the project's review gates are unknown: stop and ask a person, never retry with none
 COMMANDS = ("wait-review", "request-review", "gates", "merge-check", "post-review", "check-links", "check-words",
             "record-review", "pre-push", "install-hook", "uninstall-hook")
 LOCAL = ("check-links", "check-words", "record-review", "pre-push", "install-hook", "uninstall-hook")  # no forge needed
@@ -541,6 +544,12 @@ def gates(args, forge, kind, owner, repo, number):
            "checks": checks}
     if risks:
         doc["owner_risk"] = risks
+    policy = getattr(args, "policy", None)
+    if policy:
+        doc["review_gates"] = dict(policy)
+        if policy["external_review"] == "none":
+            reviews["policy"] = no_external_line(policy, "the local review and CI decide")
+            doc["review_gates"]["not_counted"] = external_at_head(items, pr["head"])
     if status == "scope_decision":
         doc["scope_decision"] = scope
         doc["scope_owners"] = owners = read_scope_owners(forge, kind, pr)[0]  # information: who can confirm it
@@ -555,6 +564,19 @@ def gates(args, forge, kind, owner, repo, number):
         doc["owner_rounds"] = rounds
     return doc, {"ready": EXIT_READY, "pending": EXIT_PENDING, "person_merge_only": EXIT_PERSON_MERGE,
                  "scope_decision": EXIT_SCOPE_DECISION}.get(status, EXIT_NOT_READY)
+
+
+def external_at_head(items, head):
+    """Under a none policy: the comments in the external review's form that name HEAD, listed as
+    information; they are never counted or required."""
+    pattern = dict(vd.DEFAULT_REVIEWS)["external"]
+    found = []
+    for c in items:
+        m = re.search(pattern, c.get("body") or "")
+        sha = (m.group("sha") or "").lower() if m else ""
+        if sha and head.startswith(sha):
+            found.append({"url": c.get("url"), "author": c.get("author")})
+    return found
 
 
 def scope_reviews(items, gate, required):
@@ -1058,6 +1080,240 @@ def request_review(args, forge, kind, owner, repo, number, token, opener, clock,
         return doc, EXIT_NOT_READY
     doc.update({k: v for k, v in wait.items() if k not in ("pr", "head")})
     return doc, code
+
+
+# ---------------------------------------------------------------- the project's review gates record
+
+POLICY_COMMANDS = ("wait-review", "request-review", "gates", "merge-check")
+AIMEM_TIMEOUT = 30  # seconds for `aimem project gates show --json` to answer
+MAX_RECORD = 1 << 20  # bytes of aimem's answer read; a longer one is not an answer
+MAX_CAUSE = 300  # characters of aimem's error line repeated in the stop line
+BINDING = ".aimem.json"
+# A forge account name as aimem's record holds it (internal/reviewgates): letters, digits, '.', '_'
+# and '-', at most 100 characters, an optional [bot] suffix.
+LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:\[bot\])?")
+# What runs git and aimem for the record (the checkout's binding, its remotes, the record itself); the
+# tests replace it, as main's RUN replaces the GitHub CLI and git elsewhere.
+CHECKOUT_RUN = subprocess.run
+
+
+def git_line(where, *args):
+    """git's stdout, stripped, run in WHERE; None when git cannot run there or fails."""
+    try:
+        p = CHECKOUT_RUN(["git", "-C", where] + list(args), capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout.decode("utf-8", "replace").strip() if p.returncode == 0 else None
+
+
+def same_dir(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def aimem_binding(start):
+    """The directory whose .aimem.json governs START, as aimem finds it (ident.ConfigDir): the nearest
+    one in START or an ancestor up to the top of its checkout; none there and the checkout a linked
+    worktree, the main checkout's; outside a checkout, START's own. None when no file governs it."""
+    start = os.path.abspath(start)
+    top = git_line(start, "rev-parse", "--show-toplevel")
+    if not top:
+        return start if os.path.isfile(os.path.join(start, BINDING)) else None
+    d = start
+    while True:
+        if os.path.isfile(os.path.join(d, BINDING)):
+            return d
+        parent = os.path.dirname(d)
+        if same_dir(d, top) or parent == d:
+            break
+        d = parent
+    common = git_line(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common and os.path.basename(os.path.normpath(common)) == ".git":
+        main = os.path.dirname(os.path.normpath(common))
+        if os.path.isfile(os.path.join(main, BINDING)):
+            return main
+    return None
+
+
+def bound_project(binding):
+    """The project the binding file names, or None when it names none or cannot be read."""
+    try:
+        with open(os.path.join(binding, BINDING), "rb") as f:
+            doc = json.loads(f.read(MAX_RECORD))
+    except (OSError, ValueError):
+        return None
+    project = doc.get("project") if isinstance(doc, dict) else None
+    return project if isinstance(project, str) and project.strip() else None
+
+
+def repo_key(url):
+    """(host, path) of a forge repository URL or a git remote URL (https, ssh, or user@host:path),
+    lowercased, without a trailing .git or slash; None for anything else."""
+    url = (url or "").strip()
+    if "://" in url:
+        parts = urllib.parse.urlsplit(url)
+        host, path = parts.hostname, parts.path
+    else:
+        m = re.fullmatch(r"(?:[^@/\s]+@)?([^:/\s]{2,}):(?!/)(\S+)", url)
+        if not m:
+            return None
+        host, path = m.group(1), m.group(2)
+    path = (path or "").strip("/")
+    if path.lower().endswith(".git"):
+        path = path[:-4]
+    return (host.lower(), path.strip("/").lower()) if host and path else None
+
+
+def pr_repo(args, kind, api_base, owner, repo):
+    """The (host, owner/repo) of the pull request, from its URL, else from the API base."""
+    if "://" in (args.pr or ""):
+        host = urllib.parse.urlsplit(args.pr).hostname
+    else:
+        host = urllib.parse.urlsplit(api_base).hostname
+        if host == "api.github.com":
+            host = "github.com"
+    return (host or "").lower(), f"{owner}/{repo}".lower()
+
+
+def clone_of(where, key):
+    """Whether one of the checkout's remotes names the repository KEY."""
+    out = git_line(where, "config", "--get-regexp", r"^remote\..*\.url$")
+    for line in (out or "").splitlines():
+        _, _, url = line.partition(" ")
+        if repo_key(url) == key:
+            return True
+    return False
+
+
+def record_state(raw, project):
+    """(state, reviewer) from aimem's answer RAW for PROJECT: required with its account, none, or
+    not_set; None for anything else, which is no answer."""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("project") != project:
+        return None
+    gates = doc.get("review_gates")
+    if doc.get("status") == "not_set":
+        return ("not_set", None) if gates is None else None
+    if doc.get("status") != "set" or not isinstance(gates, dict):
+        return None
+    value, reviewer = gates.get("external_review"), gates.get("external_reviewer")
+    if value == "required" and isinstance(reviewer, str) and LOGIN.fullmatch(reviewer):
+        return "required", reviewer
+    if value == "none" and reviewer in (None, ""):
+        return "none", None
+    return None
+
+
+def read_gates_record(env, where, project):
+    """(state, reviewer, cause): the project's record through `aimem project gates show --json` run in
+    WHERE. A state of None is the unknown answer, and CAUSE says why."""
+    try:
+        p = CHECKOUT_RUN(["aimem", "project", "gates", "show", "--json"], cwd=where, env=dict(env), capture_output=True,
+                timeout=AIMEM_TIMEOUT)
+    except FileNotFoundError:
+        return None, None, "aimem is not installed"
+    except subprocess.TimeoutExpired:
+        return None, None, f"could not be read: aimem did not answer in {AIMEM_TIMEOUT} seconds"
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, None, f"could not be read: aimem cannot run ({type(e).__name__})"
+    if p.returncode != 0:
+        lines = (p.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        line = lines[0] if lines else f"aimem exited {p.returncode}"
+        return None, None, "could not be read: " + (line[:MAX_CAUSE] + "..." if len(line) > MAX_CAUSE else line)
+    raw = p.stdout or b""
+    state = None if len(raw) > MAX_RECORD else record_state(raw, project)
+    if state is None:
+        return None, None, "the answer is not one forge_gates can read"
+    if state[0] == "not_set":
+        return None, None, "not set"
+    return state[0], state[1], None
+
+
+def unknown_line(project, cause, refused_none=False):
+    """The one stop line of every command that reads the record and found no answer."""
+    if project is False:  # no aimem checkout: the no-aimem path names the policy by option
+        return (f"review gates unknown ({cause}): whether an external review is done is not recorded. For a "
+                "repository that is no aimem project, pass --external-review required or --external-review none for "
+                "this run; for an aimem project, run in its checkout. Stop and ask a person; never retry with none")
+    who = f"project {project}" if project else "this checkout's project"
+    name = project or "P"
+    return (f"review gates unknown for {who} ({cause}): whether an external review is done is not recorded. "
+            + ("This run's --external-review none is refused: only the record says none for an aimem project. "
+               if refused_none else "")
+            + f"A person sets it on the hub host with `aimem project gates set --project {name} --external required "
+            f"--reviewer LOGIN` (or `--external none`); for this run only, --external-review required may be passed. "
+            "Stop and ask a person; never retry with none")
+
+
+def review_policy(args, env, kind, api_base, owner, repo):
+    """(policy, unknown): the external review policy for this pull request, from the record of the
+    aimem project whose checkout this is, or from --external-review where no record answers.
+    POLICY: {external_review, external_reviewer, source, project}. UNKNOWN: {status, cause, detail}
+    when nothing names it; the caller stops (exit 7). Only the record says none for an aimem
+    project; --external-review against a set record must agree with it (else a usage error)."""
+    option = getattr(args, "external_review", None)
+    where = args.repo or os.getcwd()
+    binding = aimem_binding(where)
+    if binding is None:  # no aimem project: the option names the policy, or nothing does
+        if option:
+            return {"external_review": option, "source": "option", "project": None}, None
+        cause = "this directory is no aimem checkout"
+        return None, {"status": "unknown", "project": None, "cause": cause, "detail": unknown_line(False, cause)}
+    project = bound_project(binding)
+    state = reviewer = None
+    if not project:
+        cause = f"its {BINDING} names no project"
+    elif not clone_of(where, pr_repo(args, kind, api_base, owner, repo)):
+        cause = f"the checkout is not a clone of {pr_repo(args, kind, api_base, owner, repo)[0]}/{owner}/{repo}"
+    else:
+        state, reviewer, cause = read_gates_record(env, where, project)
+    if state:
+        if option and option != state:
+            raise vd.UsageError(f"--external-review {option} disagrees with project {project}'s review gates record "
+                                f"(external_review {state}): the record decides")
+        return {"external_review": state, "external_reviewer": reviewer, "source": "record", "project": project}, None
+    if option == "required":
+        return {"external_review": "required", "source": "option", "project": project, "record": cause}, None
+    return None, {"status": "unknown", "project": project, "cause": cause,
+                  "detail": unknown_line(project, cause, refused_none=option == "none")}
+
+
+def no_external_line(policy, what):
+    who = (f"project {policy['project']} records no external review (external_review none)"
+           if policy["source"] == "record" else "this run's --external-review none names no external review")
+    return f"{who}: {what}"
+
+
+def policy_stop(command, args, kind, owner, repo, number, unknown):
+    """The document of a command stopped by an unknown policy (exit 7): nothing was read on the forge."""
+    pr = {"forge": kind, "repo": f"{owner}/{repo}", "number": number}
+    if command == "merge-check":
+        return {"verdict": "policy_unknown", "pr": pr, "review_gates": unknown,
+                "error": {"kind": "policy_unknown", "message": unknown["detail"]}, "checks": []}
+    return {"outcome": "policy_unknown", "pr": pr, "head": (getattr(args, "head", None) or "").lower(),
+            "review_gates": unknown}
+
+
+def policy_none_refusal(command, args, kind, owner, repo, number, policy):
+    """request-review and wait-review under a none policy: nothing to request or wait for (exit 3)."""
+    pr = {"forge": kind, "repo": f"{owner}/{repo}", "number": number}
+    head = (args.head or "").lower()
+    if command == "request-review":
+        name = f"{args.request_label}:{args.variant}" if args.variant else args.request_label
+        return {"outcome": "refused", "pr": pr, "head": head, "label": name, "review_gates": policy,
+                "checks": [{"name": "review_gates", "status": "failed",
+                            "detail": no_external_line(policy, "no label is added")}]}
+    return {"outcome": "refused", "pr": pr, "head": head, "wait_for": args.wait_for, "polls": 0,
+            "review_gates": policy, "reason": no_external_line(policy, "nothing to wait for")}
+
+
+def configured_reviews(args):
+    """Back to the reviews the caller configured, for the information gates reports under an unknown policy."""
+    compiled, _, required, authors = args.configured
+    args.reviews, args.review_authors = compiled, {name: set(logins) for name, logins in authors.items()}
+    args.required_reviews = len(compiled) if required is None else required
 
 
 # ---------------------------------------------------------------- posting the local review
@@ -1953,6 +2209,8 @@ def request_summary(doc):
 
 
 def summary(command, doc):
+    if "policy_unknown" in (doc.get("outcome"), doc.get("status"), doc.get("verdict")):
+        return f"{command}: {doc['review_gates']['detail']}"
     if command == "request-review" and "head" in doc:
         return request_summary(doc)
     if "error" in doc and command != "merge-check":
@@ -1985,6 +2243,8 @@ def summary(command, doc):
                 + ("; " + "; ".join(failed) if failed else ""))
     if command == "wait-review":
         line = f"wait-review: {doc['outcome']} for {doc['head'][:12]} after {doc['polls']} poll(s)"
+        if doc.get("reason"):
+            return f"{line}: {doc['reason']}"
         review = doc.get("review")
         return line + (f": {review['verdict']} at {review['url']}" if review else
                        f": {doc['last_error']}" if doc.get("last_error") else "")
@@ -2005,6 +2265,9 @@ def summary(command, doc):
         held = sorted({r["review"] for r in doc["owner_risk"]})
         return (f"gates: ready for a person's merge only at {doc['pr']['head_sha']}: OWNER-RISK in review "
                 + ", ".join(held) + "; no merge follows from this answer by itself: ask the person")
+    policy = next((c.get("policy") for c in doc["checks"] if c["name"] == "reviews" and c.get("policy")), None)
+    if policy:
+        reasons.append(policy)
     return f"gates: {doc['status']} at {doc['pr']['head_sha'][:12]}" + (": " + "; ".join(reasons) if reasons else "")
 
 
@@ -2075,6 +2338,23 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
             stderr.write((f"{command}: refused: {doc['reason']}" if "reason" in doc else summary(command, doc)) + "\n")
             return code
         kind, api_base, owner, repo, number, token = resolve(args, env, run)
+        args.policy = unknown = None
+        if command in POLICY_COMMANDS:
+            args.policy, unknown = review_policy(args, env, kind, api_base, owner, repo)
+            if unknown and command != "gates":
+                doc = policy_stop(command, args, kind, owner, repo, number, unknown)
+                vd.emit(doc, stdout, token)
+                stderr.write(summary(command, doc) + "\n")
+                return EXIT_POLICY_UNKNOWN
+            if args.policy:
+                vd.apply_external_review(args, args.policy["external_review"], args.policy.get("external_reviewer"))
+            else:
+                configured_reviews(args)  # gates under an unknown policy reports the configured reviews as information
+            if args.policy and args.policy["external_review"] == "none" and command in ("wait-review", "request-review"):
+                doc = policy_none_refusal(command, args, kind, owner, repo, number, args.policy)
+                vd.emit(doc, stdout, token)
+                stderr.write(summary(command, doc) + "\n")
+                return EXIT_NOT_READY
         if command in ("wait-review", "request-review"):
             check_wait_args(args, kind)
         forge = vd.make_forge(token, kind, api_base, owner, repo, opener, sleep)
@@ -2085,6 +2365,9 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
                 doc, code = gates(args, forge, kind, owner, repo, number)
             except vd.SHAPE_ERRORS as e:  # a malformed answer: pending, never ready and never a traceback
                 raise vd.malformed(e)
+            if unknown:  # the other checks stay in the document, as information only
+                doc.update(status="policy_unknown", ready=False, review_gates=unknown)
+                code = EXIT_POLICY_UNKNOWN
         elif command == "post-review":
             doc, code = post_review(args, env, api_base, forge, kind, owner, repo, number, token, opener)
         elif command == "request-review":
