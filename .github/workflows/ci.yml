@@ -17,15 +17,30 @@ on:
         description: 'The commit to check out and install'
         type: string
         required: true
+  # The same jobs on chosen runners, by hand: the macOS check of a commit on
+  # main before its release is tagged (AGENTS.md, "Releases"). It publishes
+  # nothing. GitHub offers it only once this file is on the default branch.
+  workflow_dispatch:
+    inputs:
+      os:
+        description: 'JSON list of runners, e.g. ["macos-latest"]'
+        type: string
+        required: true
+      ref:
+        description: 'The commit to check out and install (a full SHA)'
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 # One run per branch: fixups pushed in quick succession do not queue stale
 # 3-OS matrices. Runs on main are never cancelled, so every merged commit
-# keeps its full CI record.
+# keeps its full CI record. A run by hand has a group of its own: GitHub
+# keeps one waiting run per group, and it must never replace a merged
+# commit's.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
