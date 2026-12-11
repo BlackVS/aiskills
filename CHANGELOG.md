@@ -54,6 +54,12 @@ content fixes inside existing skills. The current version is in `VERSION`.
     line: upgrade the client; the record may well be set on the hub.
     Stop and ask; never retry with none.
 
+  The checkout's remotes are compared with the forge the requests go to
+  (the `--api-base` host, under its URL root), and a git that fails in the
+  lookup is the unknown stop, never "no checkout". `request-review` waits
+  only for the external review; the record governs `wait-review` only when
+  it waits for `external`.
+
   The new option `--external-review required|none` names the policy for one
   run:
   - against a set record it must agree;

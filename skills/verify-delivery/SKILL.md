@@ -324,7 +324,7 @@ Options for the checks:
 | --- | --- | --- |
 | `--review NAME=REGEX` (repeatable) | `local` and `external` as above | A required review. The regex must have a `(?P<sha>...)` group capturing the head it names (7 to 40 hex digits). Giving any `--review` replaces the defaults. |
 | `--required-reviews N` | all of them | How many of the reviews must be READY. |
-| `--external-review required\|none` | both reviews, as before | The project's external review policy. `none`: the local review alone (with the default reviews). `required`: every configured review, one of them named `external`; a `--required-reviews` below that is a usage error. |
+| `--external-review required\|none` | both reviews, as before | The project's external review policy. `none`: the local review alone (with the default reviews). `required`: every configured review, one of them named `external`; a `--required-reviews` below that is a usage error. Under either value a caller's own `--review` set must name `local`, and under `none` it must not name `external`. |
 | `--review-author NAME=LOGIN` (repeatable) | GitHub: `OWNER`, `MEMBER`, `COLLABORATOR`; Gitea and GitLab: none (required) | An account whose comments may give review `NAME`. A list for a review replaces the association default for it, in both directions. |
 | `--trust-any-author` | off | Accept a review from any author. Only where just trusted accounts can comment; reported as `"author_check": "disabled"`. Not combined with `--review-author`. |
 | `--verdict-pattern REGEX` | a `VERDICT` line, optional blank lines, then `READY_FOR_HUMAN_MERGE` | What makes a review READY. |

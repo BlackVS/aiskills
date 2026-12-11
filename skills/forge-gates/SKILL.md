@@ -60,8 +60,14 @@ from the hub directly.
 - **The checkout.** It is the aimem project whose `.aimem.json` governs the
   directory, found as aimem finds it: the nearest one up to the top of the
   checkout, or a linked worktree's main checkout. One of the checkout's git
-  remotes must name the pull request's host and `owner/repo`. Otherwise the
-  checkout does not answer for this pull request.
+  remotes must name `owner/repo` on the forge the requests go to: the host
+  of `--api-base` (GitHub's API host stands for github.com), never only the
+  pull request URL's host. Under a forge served below a relative URL root
+  (`https://HOST/ROOT/api/v4`), an https remote `https://HOST/ROOT/owner/repo`
+  matches too. Otherwise the checkout does not answer for this pull request.
+  - git saying "not a git repository" means no checkout. A git that fails
+    otherwise or does not answer in 60 seconds is the unknown answer: the
+    binding may be there.
 - **required.** The external review is required, and it counts only from the
   account the record names. A review from another account is listed in
   `ignored` with "author not allowed". The account is also the allowlist that
@@ -77,8 +83,8 @@ from the hub directly.
 - **Unknown.** The record is not set, aimem is not installed, its answer
   cannot be read, or the checkout does not match. The command stops with
   exit 7 (`policy_unknown`) and the one line in `review_gates.detail`.
-  - Nothing is read on the forge and nothing is written. `gates` alone
-    still reports its other checks, as information.
+  - Nothing is read on the forge and nothing is written, `gates`
+    included.
   - **On exit 7, stop and ask a person.** Never retry with
     `--external-review none`.
   - A person sets the record on the hub host:
@@ -106,13 +112,24 @@ from the hub directly.
 Against a set record that says required:
 - a `--review-author external=` naming another account is a usage error;
 - so is `--trust-any-author`;
-- so is a `--required-reviews` below the configured reviews, or a `--review`
-  set without a review named `external`.
+- so is a `--required-reviews` below the configured reviews.
 
-Every answer carries `review_gates`:
-- `external_review`, `external_reviewer`, `source` (`record` or `option`)
-  and `project`;
-- or, when unknown, `status`, `cause` and `detail`.
+A caller's own `--review` set under any policy must name a review `local`;
+under required also one named `external`; under none a set that names
+`external` is a usage error.
+
+`--wait-for`: `request-review` asks for the external review, so its
+`--wait-for` must be `external` (else a usage error). The record governs
+`wait-review` only when it waits for `external`, the default. A wait for
+another configured review (`--wait-for local`) reads no record and behaves
+as before in every state of it.
+
+`review_gates` is in the stop document (exit 7) of all four commands, with
+`status`, `cause` and `detail`; in `gates`' answer, with
+`external_review`, `external_reviewer`, `source` (`record` or `option`) and
+`project`; and in the refusals under none. A request or wait that went
+ahead, and `merge-check`'s document (verify-delivery's, unchanged), do not
+carry it; `merge-check`'s summary line names a policy given by the option.
 
 **A stated limit.** The record's account cannot tell the external
 reviewer's comment from a comment that a session posts from the same account.

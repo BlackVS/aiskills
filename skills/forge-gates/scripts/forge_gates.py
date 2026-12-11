@@ -1104,6 +1104,10 @@ LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:\[bot\])?")
 CHECKOUT_RUN = subprocess.run
 
 
+class LookupFailed(Exception):
+    """git could not say whether a directory is a checkout, or which one: the unknown stop, never "no binding"."""
+
+
 def git_line(where, *args):
     """git's stdout, stripped, run in WHERE; None when git cannot run there or fails."""
     try:
@@ -1113,6 +1117,24 @@ def git_line(where, *args):
     return p.stdout.decode("utf-8", "replace").strip() if p.returncode == 0 else None
 
 
+def git_lookup(where, *args):
+    """git's stdout, stripped, for the binding's lookup: None when WHERE is not a git checkout (git says
+    so); LookupFailed when git cannot run, times out or fails otherwise. git runs untranslated, so its
+    "not a git repository" is the same words under every locale."""
+    env = dict(os.environ, LC_ALL="C", LANGUAGE="C")
+    try:
+        p = CHECKOUT_RUN(["git", "-C", where] + list(args), capture_output=True, timeout=60, env=env)
+    except subprocess.TimeoutExpired:
+        raise LookupFailed("git did not answer in 60 seconds")
+    except (OSError, subprocess.SubprocessError) as e:
+        raise LookupFailed(f"git cannot run ({type(e).__name__})")
+    if p.returncode == 0:
+        return p.stdout.decode("utf-8", "replace").strip()
+    if b"not a git repository" in (p.stderr or b""):
+        return None
+    raise LookupFailed(f"git exited {p.returncode}")
+
+
 def same_dir(a, b):
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
@@ -1120,9 +1142,10 @@ def same_dir(a, b):
 def aimem_binding(start):
     """The directory whose .aimem.json governs START, as aimem finds it (ident.ConfigDir): the nearest
     one in START or an ancestor up to the top of its checkout; none there and the checkout a linked
-    worktree, the main checkout's; outside a checkout, START's own. None when no file governs it."""
+    worktree, the main checkout's; outside a checkout, START's own. None when no file governs it;
+    LookupFailed when git fails in a way that does not say START is outside a checkout."""
     start = os.path.abspath(start)
-    top = git_line(start, "rev-parse", "--show-toplevel")
+    top = git_lookup(start, "rev-parse", "--show-toplevel")
     if not top:
         return start if os.path.isfile(os.path.join(start, BINDING)) else None
     d = start
@@ -1133,7 +1156,7 @@ def aimem_binding(start):
         if same_dir(d, top) or parent == d:
             break
         d = parent
-    common = git_line(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = git_lookup(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if common and os.path.basename(os.path.normpath(common)) == ".git":
         main = os.path.dirname(os.path.normpath(common))
         if os.path.isfile(os.path.join(main, BINDING)):
@@ -1171,32 +1194,45 @@ def repo_key(url):
 
 
 def pr_repo(args, kind, api_base, owner, repo):
-    """The (host, owner/repo) of the pull request, from its URL, else from the API base."""
-    if "://" in (args.pr or ""):
-        host = urllib.parse.urlsplit(args.pr).hostname
-    else:
-        host = urllib.parse.urlsplit(api_base).hostname
-        if host == "api.github.com":
-            host = "github.com"
-    return (host or "").lower(), f"{owner}/{repo}".lower()
+    """(host, owner/repo, root) of the repository the requests go to: the API base's host (GitHub's API
+    host names github.com) and the path the forge is served under (a GitLab or Gitea under a relative
+    URL root, a GitHub Enterprise at /api/v3), never the pull request URL's host."""
+    parts = urllib.parse.urlsplit(api_base or "")
+    host = (parts.hostname or "").lower()
+    if host == "api.github.com":
+        host = "github.com"
+    root = re.sub(r"/api/v[0-9]+/?$", "", parts.path or "").strip("/").lower()
+    return host, f"{owner}/{repo}".lower(), root
 
 
 def clone_of(where, key):
-    """Whether one of the checkout's remotes names the repository KEY."""
+    """Whether one of the checkout's remotes names the repository KEY (host, path, root): its path, or
+    its path under the forge's URL root (an https clone of a forge served under a relative root)."""
+    host, path, root = key
+    wanted = {(host, path)} | ({(host, f"{root}/{path}")} if root else set())
     out = git_line(where, "config", "--get-regexp", r"^remote\..*\.url$")
     for line in (out or "").splitlines():
         _, _, url = line.partition(" ")
-        if repo_key(url) == key:
+        if repo_key(url) in wanted:
             return True
     return False
+
+
+def unique_members(pairs):
+    """A JSON object whose member names are all distinct: a name given twice makes the answer unreadable,
+    never the last value."""
+    names = [k for k, _ in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError("a member name is given twice")
+    return dict(pairs)
 
 
 def record_state(raw, project):
     """(state, reviewer) from aimem's answer RAW for PROJECT: required with its account, none, or
     not_set; None for anything else, which is no answer."""
     try:
-        doc = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_members)
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(doc, dict) or doc.get("project") != project:
         return None
@@ -1282,7 +1318,14 @@ def review_policy(args, env, kind, api_base, owner, repo):
     project; --external-review against a set record must agree with it (else a usage error)."""
     option = getattr(args, "external_review", None)
     where = args.repo or os.getcwd()
-    binding = aimem_binding(where)
+    try:
+        binding = aimem_binding(where)
+    except LookupFailed as e:  # perhaps a checkout with a binding: none is refused, as for any unknown answer
+        if option == "required":
+            return {"external_review": "required", "source": "option", "project": None, "record": str(e)}, None
+        cause = f"whether this directory is an aimem checkout could not be read: {e}"
+        return None, {"status": "unknown", "project": None, "cause": cause,
+                      "detail": unknown_line(None, cause, refused_none=option == "none")}
     if binding is None:  # no aimem project: the option names the policy, or nothing does
         if option:
             return {"external_review": option, "source": "option", "project": None}, None
@@ -1333,6 +1376,8 @@ def policy_stop(command, args, kind, owner, repo, number, unknown):
     if command == "merge-check":
         return {"verdict": "policy_unknown", "pr": pr, "review_gates": unknown,
                 "error": {"kind": "policy_unknown", "message": unknown["detail"]}, "checks": []}
+    if command == "gates":
+        return {"status": "policy_unknown", "ready": False, "pr": pr, "review_gates": unknown, "checks": []}
     return {"outcome": "policy_unknown", "pr": pr, "head": (getattr(args, "head", None) or "").lower(),
             "review_gates": unknown}
 
@@ -1348,13 +1393,6 @@ def policy_none_refusal(command, args, kind, owner, repo, number, policy):
                             "detail": no_external_line(policy, "no label is added")}]}
     return {"outcome": "refused", "pr": pr, "head": head, "wait_for": args.wait_for, "polls": 0,
             "review_gates": policy, "reason": no_external_line(policy, "nothing to wait for")}
-
-
-def configured_reviews(args):
-    """Back to the reviews the caller configured, for the information gates reports under an unknown policy."""
-    compiled, _, required, authors = args.configured
-    args.reviews, args.review_authors = compiled, {name: set(logins) for name, logins in authors.items()}
-    args.required_reviews = len(compiled) if required is None else required
 
 
 # ---------------------------------------------------------------- posting the local review
@@ -2379,44 +2417,41 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
             stderr.write((f"{command}: refused: {doc['reason']}" if "reason" in doc else summary(command, doc)) + "\n")
             return code
         kind, api_base, owner, repo, number, token = resolve(args, env, run)
-        args.policy = unknown = None
+        args.policy = None
         if command in ("wait-review", "request-review"):
             check_wait_args(args, kind)  # a usage error is one with or without a policy
-        if command in POLICY_COMMANDS:
+        if command == "request-review" and args.wait_for != "external":
+            raise vd.UsageError("request-review asks for the external review: --wait-for must be external")
+        # The record governs a wait only for the external review; a wait for another configured review is
+        # as before in every state of the record.
+        governed = command in POLICY_COMMANDS and not (command == "wait-review" and args.wait_for != "external")
+        doc = None
+        if governed:
             args.policy, unknown = review_policy(args, env, kind, api_base, owner, repo)
-            if unknown and command != "gates":
-                doc = policy_stop(command, args, kind, owner, repo, number, unknown)
-                vd.emit(doc, stdout, token)
-                stderr.write(summary(command, doc) + "\n")
-                return EXIT_POLICY_UNKNOWN
-            if args.policy:
-                vd.apply_external_review(args, args.policy["external_review"], args.policy.get("external_reviewer"))
+            if unknown:  # every command stops here, before any forge read
+                doc, code = policy_stop(command, args, kind, owner, repo, number, unknown), EXIT_POLICY_UNKNOWN
             else:
-                configured_reviews(args)  # gates under an unknown policy reports the configured reviews as information
-            if args.policy and args.policy["external_review"] == "none" and command in ("wait-review", "request-review"):
-                doc = policy_none_refusal(command, args, kind, owner, repo, number, args.policy)
-                vd.emit(doc, stdout, token)
-                stderr.write(summary(command, doc) + "\n")
-                return EXIT_NOT_READY
-        if command in ("wait-review", "request-review"):
-            check_wait_reviews(args, kind)
-        forge = vd.make_forge(token, kind, api_base, owner, repo, opener, sleep)
-        if command == "merge-check":
-            doc, code = vd.deliver(args, forge, kind, owner, repo, number)  # verify-delivery's document, as it is
-        elif command == "gates":
-            try:
-                doc, code = gates(args, forge, kind, owner, repo, number)
-            except vd.SHAPE_ERRORS as e:  # a malformed answer: pending, never ready and never a traceback
-                raise vd.malformed(e)
-            if unknown:  # the other checks stay in the document, as information only
-                doc.update(status="policy_unknown", ready=False, review_gates=unknown)
-                code = EXIT_POLICY_UNKNOWN
-        elif command == "post-review":
-            doc, code = post_review(args, env, api_base, forge, kind, owner, repo, number, token, opener)
-        elif command == "request-review":
-            doc, code = request_review(args, forge, kind, owner, repo, number, token, opener, clock, sleep)
-        else:
-            doc, code = wait_review(args, forge, kind, owner, repo, number, clock, sleep)
+                vd.apply_external_review(args, args.policy["external_review"], args.policy.get("external_reviewer"))
+                if args.policy["external_review"] == "none" and command in ("wait-review", "request-review"):
+                    doc = policy_none_refusal(command, args, kind, owner, repo, number, args.policy)
+                    code = EXIT_NOT_READY
+        if doc is None:
+            if command in ("wait-review", "request-review"):
+                check_wait_reviews(args, kind)
+            forge = vd.make_forge(token, kind, api_base, owner, repo, opener, sleep)
+            if command == "merge-check":
+                doc, code = vd.deliver(args, forge, kind, owner, repo, number)  # verify-delivery's document, as it is
+            elif command == "gates":
+                try:
+                    doc, code = gates(args, forge, kind, owner, repo, number)
+                except vd.SHAPE_ERRORS as e:  # a malformed answer: pending, never ready and never a traceback
+                    raise vd.malformed(e)
+            elif command == "post-review":
+                doc, code = post_review(args, env, api_base, forge, kind, owner, repo, number, token, opener)
+            elif command == "request-review":
+                doc, code = request_review(args, forge, kind, owner, repo, number, token, opener, clock, sleep)
+            else:
+                doc, code = wait_review(args, forge, kind, owner, repo, number, clock, sleep)
     except (vd.UsageError, vd.Unavailable, vd.NotFound) as e:
         doc, code = error_doc(command, e)
     vd.emit(doc, stdout, token)

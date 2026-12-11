@@ -22,6 +22,11 @@ UNKNOWN_BOUND = ("review gates unknown for project widgets ({cause}): whether an
                  "recorded. {refused}A person sets it on the hub host with `aimem project gates set --project widgets "
                  "--external required --reviewer LOGIN` (or `--external none`); for this run only, --external-review "
                  "required may be passed. Stop and ask a person; never retry with none")
+FAILED_LOOKUP = ("review gates unknown for this checkout's project (whether this directory is an aimem checkout could "
+                 "not be read: {cause}): whether an external review is done is not recorded. {refused}A person sets it on "
+                 "the hub host with `aimem project gates set --project P --external required --reviewer LOGIN` (or "
+                 "`--external none`); for this run only, --external-review required may be passed. Stop and ask a "
+                 "person; never retry with none")
 REFUSED_NONE = "This run's --external-review none is refused: only the record says none for an aimem project. "
 UNKNOWN_UNBOUND = ("review gates unknown (this directory is no aimem checkout): whether an external review is done is "
                    "not recorded. For a repository that is no aimem project, pass --external-review required or "
@@ -64,9 +69,9 @@ class RecordRun:
     """CHECKOUT_RUN for one temporary checkout TOP: git answers its top, its common directory and its
     remotes for a directory inside it (and fails elsewhere); aimem gives ANSWER, or raises it."""
 
-    def __init__(self, top, answer, remotes=(REMOTE,), common=None, version=version(b"aimem v0.20.0\n")):
+    def __init__(self, top, answer, remotes=(REMOTE,), common=None, version=version(b"aimem v0.20.0\n"), git_fails=None):
         self.top, self.answer, self.remotes, self.common, self.calls = top, answer, remotes, common, []
-        self.version = version
+        self.version, self.git_fails = version, git_fails or {}
 
     def __call__(self, cmd, **kw):
         self.calls.append((cmd, kw))
@@ -79,6 +84,11 @@ class RecordRun:
                 raise self.answer
             return self.answer
         where, args = pathlib.Path(cmd[2]).resolve(), cmd[3:]
+        for prefix, failure in self.git_fails.items():  # a git that fails, by the first arguments of its call
+            if args[:len(prefix)] == list(prefix):
+                if isinstance(failure, BaseException):
+                    raise failure
+                return subprocess.CompletedProcess(cmd, failure, stdout=b"", stderr=b"fatal: something else went wrong")
         if not (where == self.top or self.top in where.parents):
             return subprocess.CompletedProcess(cmd, 128, stdout=b"", stderr=b"fatal: not a git repository")
         if args == ["rev-parse", "--show-toplevel"]:
@@ -255,6 +265,64 @@ class RequestRecord(Record, tfg.Gates, unittest.TestCase):
                 self.assertEqual((code, doc["error"]["kind"]), (2, "usage"))
                 self.assertEqual(self.writes(), [])
 
+    def test_a_failed_git_lookup_is_the_unknown_stop(self):
+        """B1: a git that fails or times out in the lookup is not "outside a checkout": none is refused
+        and required by option is accepted. git saying "not a git repository" stays the no-binding case."""
+        for name, fails, cause in (
+                ("the top times out", {("rev-parse", "--show-toplevel"): subprocess.TimeoutExpired(["git"], 60)},
+                 "git did not answer in 60 seconds"),
+                ("the top fails", {("rev-parse", "--show-toplevel"): 128}, "git exited 128"),
+                ("git cannot run", {("rev-parse", "--show-toplevel"): PermissionError("denied")},
+                 "git cannot run (PermissionError)"),
+                ("the worktree lookup fails", {("rev-parse", "--path-format=absolute"): 128}, "git exited 128")):
+            with self.subTest(case=name):
+                self.fake.requests.clear()
+                where = self.top / "sub"
+                where.mkdir(exist_ok=True)
+                (self.top / ".aimem.json").rename(self.top / "moved.json") if name.startswith("the worktree") else None
+                self.record(answer(external="required", reviewer="example-bot"), git_fails=fails)
+                code, doc = self.request("--external-review", "none", where=where)
+                self.assert_stopped(code, doc, FAILED_LOOKUP.format(cause=cause, refused=REFUSED_NONE))
+                self.assertEqual(self.aimem_calls(), [])
+                if name.startswith("the worktree"):
+                    (self.top / "moved.json").rename(self.top / ".aimem.json")
+        self.record(answer(external="none"), git_fails={("rev-parse", "--show-toplevel"): 128})
+        code, doc = self.request("--external-review", "required", where=self.top / "sub")
+        self.assertEqual((code, doc["outcome"]), (0, "review_found"), "required by option is accepted there")
+
+    def test_an_answer_with_a_member_given_twice_is_unreadable(self):
+        """B6: two review_gates members (required, then none) never read as the last one."""
+        doubled = (b'{"project": "widgets", "status": "set", "review_gates": {"external_review": "required", '
+                   b'"external_reviewer": "maintainer"}, "review_gates": {"external_review": "none"}}')
+        nested = (b'{"project": "widgets", "status": "set", "review_gates": {"external_review": "none", '
+                  b'"external_review": "none"}}')
+        deep = b'{"project": "widgets", "x": ' + b"[" * 100000 + b"]" * 100000 + b"}"
+        for name, raw in (("two review_gates", doubled), ("a nested name twice", nested), ("nested too deep", deep)):
+            with self.subTest(case=name):
+                self.fake.requests.clear()
+                self.record(answer(raw=raw))
+                code, doc = self.request()
+                self.assert_stopped(code, doc, bound("the answer is not one forge_gates can read"))
+
+    def test_the_stop_line_passes_through_the_token_scrub(self):
+        """I3: aimem's error text in the stop line is scrubbed like every other line."""
+        self.record(answer(code=1, stderr=b"aimem: the hub refused " + tfg.TOKEN.encode() + b"\n"))
+        code, doc = self.request()
+        self.assertEqual(code, 7)
+        self.assertNotIn(tfg.TOKEN, self.output)
+        self.assertIn("aimem: the hub refused ***", self.output)
+
+    def test_request_review_waits_only_for_the_external_review(self):
+        """B5: the label asks for the external review; another --wait-for is a usage error."""
+        for ans in (answer(external="required", reviewer="example-bot"), answer(status="not_set")):
+            with self.subTest(record=ans.stdout[:60]):
+                self.fake.requests.clear()
+                self.record(ans)
+                code, doc = self.request("--wait-for", "local")
+                self.assertEqual((code, doc["error"]["kind"]), (2, "usage"))
+                self.assertEqual(doc["error"]["message"], "request-review asks for the external review: --wait-for must be external")
+                self.assertEqual(self.writes(), [])
+
     def test_a_long_error_line_is_cut(self):
         self.record(answer(code=1, stderr=b"x" * 400 + b"\nsecond line"))
         code, doc = self.request()
@@ -421,6 +489,19 @@ class WaitRecord(Record, tfg.Gates, unittest.TestCase):
         self.assertEqual(self.output.splitlines()[-1],
                          f"wait-review: refused for {HEAD[:12]} after 0 poll(s): {NONE_WAIT}")
 
+    def test_a_wait_for_another_review_is_as_before_in_every_state(self):
+        """B5: the record governs a wait only for the external review."""
+        for name, ans in (("none", answer(external="none")), ("not set", answer(status="not_set")),
+                          ("aimem absent", FileNotFoundError("aimem")),
+                          ("required", answer(external="required", reviewer="example-bot"))):
+            with self.subTest(record=name):
+                self.fake.requests.clear()
+                self.record(ans)
+                code, doc = self.run_fg("wait-review", "--head", HEAD, "--wait-for", "local", "--timeout", "0",
+                                        args=self.args())
+                self.assertEqual((code, doc["outcome"], doc["wait_for"]), (0, "review_found", "local"), json.dumps(doc, indent=1))
+                self.assertEqual(self.aimem_calls(), [], "the record is not read for another review")
+
     def test_a_malformed_head_is_a_usage_error_under_none(self):
         self.record(answer(external="none"))
         code, doc = self.run_fg("wait-review", "--head", "zz", "--timeout", "0", args=self.args())
@@ -473,12 +554,11 @@ class GatesRecord(Record, tfg.Gates, unittest.TestCase):
         code, doc = self.gates()
         self.assertEqual((code, doc["status"]), (3, "not_ready"))
 
-    def test_unknown_reports_the_checks_and_stops(self):
+    def test_unknown_stops_before_any_forge_read(self):
         code, doc = self.gates()
-        self.assertEqual((code, doc["status"], doc["ready"]), (7, "policy_unknown", False))
+        self.assertEqual((code, doc["status"], doc["ready"], doc["checks"]), (7, "policy_unknown", False, []))
         self.assertEqual(doc["review_gates"]["detail"], bound("not set"))
-        self.assertEqual([c["name"] for c in doc["checks"]], ["state", "draft", "reviews", "ci"],
-                         "the other checks are reported, as information")
+        self.assertEqual(self.fake.requests, [], "nothing is read on the forge")
         self.assertEqual(self.output.splitlines()[-1], f"gates: {bound('not set')}")
 
     def test_option_none_over_an_unknown_record_stops(self):
@@ -569,3 +649,84 @@ class MergeCheckRecord(Record, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForgeDestination(Record, unittest.TestCase):
+    """B2 and B3: the remotes are compared with the forge the requests go to, under its URL root."""
+
+    def policy(self, pr, api_base, kind="gitea", remotes=(REMOTE,), option=None):
+        self.record(answer(external="none"), remotes=remotes)
+        args = vd.argparse.Namespace(pr=pr, repo=str(self.top), external_review=option)
+        return fg.review_policy(args, {}, kind, api_base, "acme", "widgets")
+
+    def test_a_pull_request_url_on_another_forge_than_the_requests(self):
+        policy, unknown = self.policy("https://git-a.example.org/acme/widgets/pulls/42", "https://git-b.example.org/api/v1",
+                                      remotes=("https://git-a.example.org/acme/widgets.git",))
+        self.assertIsNone(policy)
+        self.assertEqual(unknown["cause"], "the checkout is not a clone of git-b.example.org/acme/widgets")
+        self.assertEqual(self.aimem_calls(), [])
+
+    def test_the_forge_the_requests_go_to(self):
+        policy, unknown = self.policy("https://git-a.example.org/acme/widgets/pulls/42", "https://git-b.example.org/api/v1",
+                                      remotes=("https://git-b.example.org/acme/widgets.git",))
+        self.assertEqual((policy["external_review"], unknown), ("none", None))
+
+    def test_a_forge_under_a_relative_url_root(self):
+        for kind, base, remote in (
+                ("gitlab", "https://gitlab.example.org/git/api/v4", "https://gitlab.example.org/git/acme/widgets.git"),
+                ("gitlab", "https://gitlab.example.org/git/api/v4", "git@gitlab.example.org:acme/widgets.git"),
+                ("gitea", "https://example.org/gitea/api/v1", "https://example.org/gitea/acme/widgets.git"),
+                ("github", "https://ghe.example.org/api/v3", "https://ghe.example.org/acme/widgets.git"),
+                ("github", "https://api.github.com", "https://github.com/acme/widgets.git")):
+            with self.subTest(remote=remote):
+                policy, unknown = self.policy("acme/widgets#42", base, kind=kind, remotes=(remote,))
+                self.assertEqual((policy and policy["external_review"], unknown), ("none", None))
+
+    def test_the_root_is_not_a_wildcard(self):
+        policy, unknown = self.policy("acme/widgets#42", "https://gitlab.example.org/git/api/v4", kind="gitlab",
+                                      remotes=("https://gitlab.example.org/other/acme/widgets.git",))
+        self.assertIsNone(policy)
+
+
+class CustomReviewSets(unittest.TestCase):
+    """B4: under a policy a caller's own --review set must name local; under required also external;
+    under none a set naming external is a usage error. Without a policy, nothing changes."""
+    LOCAL = r"\[oh-code-review review\] reviewed at head (?P<sha>[0-9a-f]{7,40})"
+    EXTERNAL = r"\[bot review\] reviewed at head (?P<sha>[0-9a-f]{7,40})"
+
+    def check(self, policy, reviews, message=None):
+        args = argparse_args(reviews)
+        if message is None:
+            vd.apply_external_review(args, policy, None)
+            return args
+        with self.assertRaises(vd.UsageError) as e:
+            vd.apply_external_review(args, policy, None)
+        self.assertEqual(str(e.exception), message)
+
+    def test_required(self):
+        self.check("required", [f"external={self.EXTERNAL}"],
+                   "a review policy requires the local review: --review configures no review named local")
+        self.check("required", [f"local={self.LOCAL}"],
+                   "the external review is required, and --review configures no review named external")
+        args = self.check("required", [f"local={self.LOCAL}", f"external={self.EXTERNAL}"])
+        self.assertEqual((sorted(n for n, _ in args.reviews), args.required_reviews), (["external", "local"], 2))
+
+    def test_none(self):
+        self.check("none", [f"external={self.EXTERNAL}"],
+                   "a review policy requires the local review: --review configures no review named local")
+        self.check("none", [f"local={self.LOCAL}", f"external={self.EXTERNAL}"],
+                   "no external review is done (external_review none): --review configures a review named external")
+        args = self.check("none", [f"local={self.LOCAL}"])
+        self.assertEqual(([n for n, _ in args.reviews], args.required_reviews), (["local"], 1))
+
+
+def argparse_args(reviews):
+    """verify-delivery's arguments with the caller's own --review set, resolved as its main resolves them."""
+    argv = ["--pr", "acme/widgets#42", "--anonymous"]
+    for r in reviews:
+        argv += ["--review", r]
+    parser = vd.argparse.ArgumentParser()
+    vd.add_arguments(parser)
+    args = parser.parse_args(argv)
+    vd.resolve(args, {})
+    return args
