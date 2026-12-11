@@ -9,6 +9,33 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+## [1.51.0] - 2026-12-11
+
+**Before upgrading:** set every aimem project's review gates record on its
+hub (`aimem project gates set`), and bring the aimem clients to v0.20.0 or
+later, before a host takes this release. After it, forge-gates'
+`request-review`, `wait-review`, `gates` and `merge-check` stop with exit 7
+(`policy_unknown`) in an aimem project whose record is not set, and with an
+aimem client older than v0.20.0. Outside an aimem project they stop the same
+way unless `--external-review` is given: pass `--external-review required`
+to keep the former behavior there.
+
+Two changes to the review tools. A project's review gates record on its aimem
+hub now decides whether its pull requests need an external review, and from
+which account (#180). A review that asks for no code has its own state: a
+stated, unconfirmed narrowing of a criterion takes the disposition
+`SCOPE_CHANGE`, and `gates` answers it with exit 6 (#179). New behavior in the review tools
+and a new disposition, so this is a minor release.
+
+**After the release, on a machine with the skill set installed:** run the
+installer again with the options of the first install, so the skills and the
+review-gates block are this release's (`./install.sh --user --agents-md`, or
+`--agents-md <repo>`).
+
+**After the release, on a site of the external reviewer:** follow the 1.51.0
+row of `consumers/openhands-review-hook/UPDATING.md`: re-apply the block,
+refresh the installed skills, and re-render and install every prompt.
+
 ### Added
 
 - oh-code-review: a review that asks for no code has its own state. A
@@ -82,12 +109,6 @@ content fixes inside existing skills. The current version is in `VERSION`.
   `--external-review` is given. Before, they required both reviews there.
   Pass `--external-review required` to keep that behavior for a repository
   that is no aimem project.
-
-**Before upgrading:** after this release, every aimem project whose review
-gates record is not set stops these four commands with exit 7, and so does
-an aimem client older than v0.20.0. Set each project's record on its hub
-(`aimem project gates set`), and bring the clients to aimem v0.20.0 or
-later, before hosts take this release.
 
 ## [1.50.3] - 2026-12-05
 
