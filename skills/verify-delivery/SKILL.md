@@ -324,6 +324,7 @@ Options for the checks:
 | --- | --- | --- |
 | `--review NAME=REGEX` (repeatable) | `local` and `external` as above | A required review. The regex must have a `(?P<sha>...)` group capturing the head it names (7 to 40 hex digits). Giving any `--review` replaces the defaults. |
 | `--required-reviews N` | all of them | How many of the reviews must be READY. |
+| `--external-review required\|none` | both reviews, as before | The project's external review policy. `none`: the local review alone (with the default reviews). `required`: every configured review, one of them named `external`; a `--required-reviews` below that is a usage error. Under either value a caller's own `--review` set must name `local`, under `none` it must not name `external`, and a `--required-reviews` below the reviews the policy leaves is a usage error. |
 | `--review-author NAME=LOGIN` (repeatable) | GitHub: `OWNER`, `MEMBER`, `COLLABORATOR`; Gitea and GitLab: none (required) | An account whose comments may give review `NAME`. A list for a review replaces the association default for it, in both directions. |
 | `--trust-any-author` | off | Accept a review from any author. Only where just trusted accounts can comment; reported as `"author_check": "disabled"`. Not combined with `--review-author`. |
 | `--verdict-pattern REGEX` | a `VERDICT` line, optional blank lines, then `READY_FOR_HUMAN_MERGE` | What makes a review READY. |
@@ -334,6 +335,18 @@ Options for the checks:
 | `--known-flaky NAME` (repeatable) | none | Report this check's failure as `failed: known flaky` (still not confirmed). |
 | `--ci-repaired-by SHA` | none | The full SHA of a later pull request's merge commit whose green CI repairs the merge commit's failed CI; see check 4. The verdict is then `confirmed_after_repair`. |
 | `--repo DIR` | none | A full local clone in which git computes the patch identity of a review of an older head when the forge gives no diff (Gitea before 1.27). Never fetched; a shallow clone is refused, and on a git older than 2.46 a clone with a partial-clone or promisor setting; see check 3. |
+
+A project's external review policy. This helper reads no aimem: it asks
+only the forge, and a coordinator may run it where there is no checkout.
+For an aimem project, pass the value of the project's review gates record:
+- `aimem project gates show --json` in its checkout;
+- `--external-review none` where it says none;
+- `--external-review required --review-author external=LOGIN` where it
+  says required, with LOGIN the account it names.
+
+Where the record is not set, it is unknown: ask a person, and never pass
+`none` for it. forge-gates' `merge-check` reads the record itself and gives
+this helper's document.
 
 ## Reading the result
 

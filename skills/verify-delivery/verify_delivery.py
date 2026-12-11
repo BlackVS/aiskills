@@ -44,6 +44,8 @@ DEFAULT_REVIEWS = [
 # The value is the first non-blank line after VERDICT: blank lines between them are allowed
 # (reviewers write both layouts), prose is not.
 DEFAULT_VERDICT = r"(?m)^[ \t]*VERDICT[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*READY_FOR_HUMAN_MERGE\b"
+# The values of a project's external review policy (aimem's review gates record, or --external-review).
+EXTERNAL_REVIEWS = ("required", "none")
 # GitHub author_association values that count as the repository trusting a review's author.
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
@@ -1640,6 +1642,9 @@ def add_arguments(p):
     p.add_argument("--review", action="append", default=[], metavar="NAME=REGEX",
                    help="a required review: a regex with a (?P<sha>...) group; replaces the defaults, repeatable")
     p.add_argument("--required-reviews", type=int, help="how many of the reviews must be READY (default: all)")
+    p.add_argument("--external-review", choices=EXTERNAL_REVIEWS,
+                   help="whether the project has an external review: required (the local and the external review) "
+                        "or none (the local review only); default: both reviews, as before")
     p.add_argument("--verdict-pattern", default=DEFAULT_VERDICT, help="regex a review must match to count as READY")
     p.add_argument("--review-author", action="append", default=[], metavar="NAME=LOGIN",
                    help="an account whose comments may give review NAME; replaces the default for NAME, repeatable")
@@ -1671,6 +1676,7 @@ class ArgParser(argparse.ArgumentParser):
 
 
 def resolve(args, env, run=subprocess.run):
+    required_given = args.required_reviews
     specs = []
     for item in args.review or []:
         name, sep, rx = item.partition("=")
@@ -1702,6 +1708,11 @@ def resolve(args, env, run=subprocess.run):
     args.required_reviews = len(compiled) if args.required_reviews is None else args.required_reviews
     if not 1 <= args.required_reviews <= len(compiled):
         raise UsageError(f"--required-reviews must be between 1 and {len(compiled)}")
+    # What the caller configured, kept so a policy is applied to it, never to an earlier policy's result.
+    args.configured = (compiled, bool(args.review), None if required_given is None else args.required_reviews,
+                       {name: set(logins) for name, logins in args.review_authors.items()})
+    if getattr(args, "external_review", None):
+        apply_external_review(args, args.external_review)
     try:
         args.verdict = re.compile(args.verdict_pattern)
     except re.error:
@@ -1801,6 +1812,53 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
         doc, code = deliver(args, make_forge(token, kind, api_base, owner, repo, opener, sleep), kind, owner, repo, number)
     emit(doc, stdout, token)
     return code
+
+
+def apply_external_review(args, policy, reviewer=None):
+    """Set the reviews that must be READY from a project's external review POLICY, applied to what the
+    caller configured (resolve keeps it in args.configured). A caller's own --review set must name a review
+    local, and under none none named external. Under either policy a --required-reviews below the
+    reviews it leaves is a usage error. none: the reviews without the one named
+    external (when the caller named no reviews of its own), so the local review alone. required: every
+    configured review, one of them named external; a --required-reviews below that would read fewer
+    reviews than the policy and is a usage error. REVIEWER, the account the policy names for the
+    external review, is the only author that review counts from: a --review-author naming another
+    account for it, or --trust-any-author, is a usage error."""
+    compiled, named, required, authors = args.configured
+    authors = {name: set(logins) for name, logins in authors.items()}
+    names = {name for name, _ in compiled}
+    if named and "local" not in names:  # a caller's own set never drops the local review
+        raise UsageError("a review policy requires the local review: --review configures no review named local")
+    if named and policy == "none" and "external" in names:
+        raise UsageError("no external review is done (external_review none): --review configures a review named external")
+    if policy == "none":
+        specs = compiled if named else [(name, pat) for name, pat in compiled if name != "external"]
+        if required is not None and required < len(specs):  # the rule required has: the policy reads them all
+            raise UsageError(f"no external review is done (external_review none): --required-reviews {required} "
+                             f"would read fewer than the {len(specs)} reviews it leaves")
+        required = len(specs)
+    elif policy == "required":
+        specs = compiled
+        if "external" not in {name for name, _ in specs}:
+            raise UsageError("the external review is required, and --review configures no review named external")
+        if required is not None and required < len(specs):
+            raise UsageError(f"the external review is required: --required-reviews {required} would read fewer than "
+                             f"the {len(specs)} configured reviews")
+        required = len(specs)
+        if reviewer:
+            login = reviewer.lower()
+            if args.trust_any_author:
+                raise UsageError(f"the external review is recorded as posted from {reviewer}: --trust-any-author "
+                                 "would count it from any account")
+            if authors.get("external", {login}) != {login}:
+                raise UsageError(f"the external review is recorded as posted from {reviewer}: --review-author "
+                                 "external names another account")
+            authors["external"] = {login}
+    else:
+        raise UsageError(f"an external review policy is required or none, not {policy!r}")
+    if not specs:
+        raise UsageError("no review is left to require")
+    args.reviews, args.required_reviews, args.review_authors = specs, required, authors
 
 
 def make_forge(token, kind, api_base, owner, repo, opener=None, sleep=time.sleep):

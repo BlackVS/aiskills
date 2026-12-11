@@ -10,6 +10,7 @@ import unittest
 import urllib.parse
 
 from tests import test_forge_gates as tfg
+from tests.test_forge_gates import setUpModule, tearDownModule  # noqa: F401 (no machine's checkout or aimem)
 from tests import test_verify_delivery as tvd
 
 vd, fg = tvd.vd, tfg.fg

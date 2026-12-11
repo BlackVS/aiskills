@@ -133,6 +133,17 @@ authority):
 
 ## Where it applies
 
+- **Only on a project that has an external review.** The project's review
+  gates record in aimem says whether it does: `aimem project gates show`, or
+  the MCP tool `project_review_gates`.
+  - **required:** request the review here; it counts only from the account
+    the record names.
+  - **none:** never add the label. Nobody reviews from outside, and a label
+    there only waits forever.
+  - **not set, or it cannot be read:** the answer is unknown. Ask the person
+    instead of labelling, and never read it as none.
+  forge-gates' `request-review` applies the same record: it refuses under
+  none and stops with exit 7 when the answer is unknown.
 - Gitea: org-wide labels; every repo of the org that hands can clone.
 - GitHub: only repos hands polls (it cannot receive webhooks from GitHub).
   Labels are per repo; hands creates the full request set (`review-this`
