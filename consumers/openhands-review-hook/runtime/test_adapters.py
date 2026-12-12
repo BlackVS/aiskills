@@ -80,17 +80,22 @@ class Service:
     """A receiver or poller a test started, its output read as it comes. A test waits on a line
     the service prints, never on a file it writes: the run file is cleared before the PR is
     released, so its state proves no release. A test that waits on a line depends on its text:
-    an edit of the line fails the test, loudly."""
+    an edit of the line fails the test, loudly. EVENTS maps a text to an event the caller made
+    before the service starts: the reader sets it when a line holds the text, so a fake can wait
+    on it from the moment the service exists."""
 
-    def __init__(self, args, env, **options):
-        self.proc = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **options)
+    def __init__(self, args, env, events=None, **options):
+        self.events = dict(events or {})
         self.lines, self.added = [], threading.Condition()
+        self.proc = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **options)
         self.reader = threading.Thread(target=self.read, daemon=True); self.reader.start()
 
     def read(self):
         for line in self.proc.stdout:
             with self.added:
                 self.lines.append(line); self.added.notify_all()
+            for text, event in self.events.items():
+                if text in line: event.set()
 
     def logged(self, text):
         """The service printed TEXT, waited for under the hang guard."""
@@ -100,6 +105,8 @@ class Service:
     def stop(self):
         """Stop the service; its whole output."""
         self.proc.terminate(); self.proc.wait(timeout=HANG_GUARD); self.reader.join(HANG_GUARD)
+        if self.reader.is_alive():
+            raise AssertionError('the service ended but its output was never read to the end')
         return ''.join(self.lines)
 
 
@@ -807,13 +814,17 @@ class AdapterTests(unittest.TestCase):
         posted, done, searched, attempted = threading.Event(), threading.Event(), threading.Event(), threading.Event()
         polled = threading.Event()  # GitHub: the poll loop began, so the start's recovery has returned
         watched = threading.Event()  # the new conversation's first watch read, which follows its saved record
-        service = []  # the service now running
+        # HELD: the search answers as the PR stood when it was asked, after the resumed run released
+        # it (a search index lags; the run takes no time): only the record of the resumed runs keeps
+        # recovery off. The service says when it released the PR: its output reader sets RELEASED,
+        # which exists before the service starts. Without that line the search gets no answer and
+        # the fixture's failure is the test's.
+        released, fixture_failures = threading.Event(), []
         def stale():
-            # HELD: the search answers as the PR stood when it was asked, after the resumed run released
-            # it (a search index lags; the run takes no time): only the record of the resumed runs keeps
-            # recovery off. The service says when it released the PR.
-            if held:
-                service[-1].logged('review released: owner/repo#1')
+            if held and not released.wait(HANG_GUARD):
+                fixture_failures.append('the service never logged that it released owner/repo#1')
+                return False
+            return True
         item = {'repository_url': 'https://example.test/repos/owner/repo', 'repository': {'full_name': 'owner/repo'}, 'number': 1, 'title': 'test'}
         class Fake(BaseHTTPRequestHandler):
             def log_message(self, *args): pass
@@ -829,7 +840,9 @@ class AdapterTests(unittest.TestCase):
                     if 'label:' in query:  # the restart recovery's search for working PRs
                         # HELD: the seeded stale PR, whatever the live labels, answered after the resumed
                         # run released it, so recovery always meets it (a search index lags)
-                        stale(); searched.set()
+                        if not stale():
+                            self.send_response(500); self.send_header('Content-Length', '0'); self.end_headers(); return
+                        searched.set()
                         listed = {'hands-reviewing'} if held else labels
                         items = [dict(item, labels=[{'name': n} for n in listed])] if 'hands-reviewing' in listed else []
                     else:
@@ -837,7 +850,9 @@ class AdapterTests(unittest.TestCase):
                         polled.set()
                     result = {'items': items}
                 elif path == '/forge/repos/issues/search':
-                    stale(); searched.set()  # HELD: answered as above, after the resumed run released the PR
+                    if not stale():  # HELD: answered as above, after the resumed run released the PR
+                        self.send_response(500); self.send_header('Content-Length', '0'); self.end_headers(); return
+                    searched.set()
                     result = [item] if held or 'hands-reviewing' in labels else []
                 elif down and self.command in ('POST', 'DELETE') and '/issues/1/labels' in path:
                     attempted.set(); self.send_response(503); self.send_header('Content-Length', '0'); self.end_headers(); return
@@ -894,7 +909,7 @@ class AdapterTests(unittest.TestCase):
             script = str(Path(__file__).with_name('github_review_poller.py' if github else 'review_hook.py'))
             runs_file = root / ('review-runs-github.json' if github else 'review-runs-gitea.json')
             def start():
-                service.append(Service([sys.executable, script], env)); return service[-1]
+                return Service([sys.executable, script], env, {'review released: owner/repo#1': released})
             wait_for = wait_until
             if held:
                 now = time.time()
@@ -905,7 +920,8 @@ class AdapterTests(unittest.TestCase):
                 proc = start(); outputs = []
                 try:
                     success = (attempted if down else done).wait(HANG_GUARD)
-                    self.assertTrue(wait_for(searched.is_set), 'the service never ran its recovery')
+                    self.assertTrue(wait_for(lambda: searched.is_set() or fixture_failures), 'the service never ran its recovery')
+                    self.assertEqual(fixture_failures, [])
                     # the recovery would act on the PR here, from its stale search answer. The service
                     # starts its poll loop (GitHub) or serves webhooks (Gitea) only once it has returned.
                     if github:
