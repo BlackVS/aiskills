@@ -62,7 +62,7 @@ so requesters can pick a reviewer without creating labels themselves.
 import json
 import re
 from review_policy import requested_profiles
-from review_runner import recovered_head, next_page, patch_identity, retried
+from review_runner import recovered_head, next_page, patch_identity, retried, longer_wait
 from review_runner import ForgeStatus, Runner, RunStore
 import os
 import threading
@@ -98,6 +98,7 @@ RUNS_DIR = os.environ.get("REVIEW_RUNS_DIR", "/opt/openhands/hooks")
 RUNS = RunStore(os.path.join(RUNS_DIR, "review-runs-github.json"))
 # The last poll's outcome, for the Auto Reviews page: an outage cannot be reported on GitHub itself.
 STATUS = ForgeStatus(RUNS_DIR, "github", POLL_SECONDS, log=print)
+FORGE_READ_SECONDS = longer_wait("REVIEW_FORGE_READ_SECONDS", 20)  # one forge request's socket timeout
 
 # Same palette as the Gitea org labels, so the two hosts look alike.
 LABEL_COLORS = {L_REQUEST: "0e8a16", L_WORKING: "fbca04", L_DONE: "5319e7"}
@@ -130,7 +131,7 @@ def api(path, method="GET", data=None):
             },
         )
         def fetch(req=req):
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req, timeout=FORGE_READ_SECONDS) as r:
                 return r.read(), r.headers.get("Link")
         # A read is tried again after a transient error (a brief forge outage); a write is
         # not, since one that timed out may still have happened.

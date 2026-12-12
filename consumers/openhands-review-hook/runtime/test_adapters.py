@@ -162,7 +162,11 @@ class AdapterTests(unittest.TestCase):
                     cycles.append(1)
                 if cycle and gate['armed']:
                     gate['armed'] = False  # the next poll or sweep begins: the refused one has ended
-                    cycle_started.set(); cycle_go.wait(HANG_GUARD)
+                    gate['holding'] = True; cycle_started.set()
+                if cycle and gate.get('holding'):
+                    # every attempt of that cycle waits for the test, a retry after the adapter's own read
+                    # timeout included, so a stall of the test thread cannot let the cycle through
+                    cycle_go.wait(HANG_GUARD)
                 if raced and self.command == 'GET' and path == '/forge/repos/owner/repo/issues/1/labels':
                     if not held.is_set():  # the first read of the request's labels waits for the test
                         held.set(); release.wait(HANG_GUARD)
@@ -244,6 +248,12 @@ class AdapterTests(unittest.TestCase):
                         if len(starts) >= 2:
                             link = f'<http://127.0.0.1:{self.server.server_port}/forge/repos/owner/repo/issues/1/comments?since=x&page=2>; rel="next"'
                 elif path == '/api/conversations':
+                    if own and own != 'quiet':
+                        # a review starts only once the receiver has handled the webhook of every label change
+                        # so far (each sender returns after the receiver answered it): the run cannot end, and
+                        # drop its counts, before a late echo was counted against them. QUIET loses its
+                        # echoes on purpose and is not held.
+                        for sender in echo_threads[:]: sender.join(HANG_GUARD)
                     starts.append(body); result = {'id': str(len(starts))}
                 elif path.endswith('/events/search'):
                     result = {'items': [{'kind': 'ConversationErrorEvent', 'code': 'ACPPromptError', 'detail': 'limit: {"errorKind":"rate_limit"}'}]}
@@ -553,7 +563,10 @@ class AdapterTests(unittest.TestCase):
                 REVIEW_SETTINGS_FILE=str(root/'settings'), PROMPT_FILE=str(root/'prompt'), WORKSPACES_DIR='/tmp/reviews',
                 REVIEW_POLL_SECONDS='1', GITHUB_OWNER='owner', GITHUB_REPOS='owner/repo', REVIEW_ORG='owner',
                 BOT_NAME='test-bot', MARKER='[test-bot review]', POLL_SECONDS='1', HOOK_PORT=str(hook_port),
-                REVIEW_RUNS_DIR=str(root), PYTHONUNBUFFERED='1')
+                REVIEW_RUNS_DIR=str(root), PYTHONUNBUFFERED='1',
+                # every receiver and poller the tests start waits the hang guard on a forge read,
+                # not 20 s (the restart's recovery search is held by the fake)
+                REVIEW_FORGE_READ_SECONDS=str(HANG_GUARD))
             env.pop('REVIEW_AUTHOR', None)
             if review_author:
                 env['REVIEW_AUTHOR'] = review_author
@@ -682,6 +695,66 @@ class AdapterTests(unittest.TestCase):
     def test_github_adapter_serves_other_prs_past_a_failing_start(self): self.run_adapter(True, blocked=True)
     def test_github_adapter_skips_a_pr_with_two_reviewer_labels(self): self.run_adapter(True, ambiguous=True)
 
+    def start_poller(self, read_seconds):
+        """Start the GitHub poller with REVIEW_FORGE_READ_SECONDS at READ_SECONDS, until its first poll.
+        The poller runs unchanged, through runpy; only urllib.request.urlopen is wrapped so that each
+        forge request's socket timeout is printed before the request is made. Returns those timeouts."""
+        ready = threading.Event()
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                path = urllib.parse.unquote(self.path.split('?')[0])
+                if path == '/forge/search/issues' and 'label:' not in urllib.parse.unquote(self.path):
+                    ready.set()  # the first poll: the start, and its recovery search, are over
+                result = {'items': []} if path == '/forge/search/issues' else []
+                payload = json.dumps(result).encode()
+                self.send_response(200); self.send_header('Content-Length', str(len(payload))); self.end_headers()
+                self.wfile.write(payload)
+        server = FakeServer(('127.0.0.1', 0), Fake)
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        observe = ('import runpy, sys, urllib.request\n'
+                   'real = urllib.request.urlopen\n'
+                   'def urlopen(req, *args, timeout=None, **kwargs):\n'
+                   '    if "/forge/" in getattr(req, "full_url", str(req)): print("forge read timeout:", timeout, flush=True)\n'
+                   '    return real(req, *args, timeout=timeout, **kwargs)\n'
+                   'urllib.request.urlopen = urlopen\n'
+                   'runpy.run_path(sys.argv[1], run_name="__main__")\n')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); profiles = root/'profiles'; profiles.mkdir()
+            (profiles/'codex-astra.json').write_text(json.dumps({'id': 'codex-astra', 'agent_kind': 'acp', 'acp_model': 'codex-astra'}))
+            (root/'token').write_text('test-only')
+            (root/'settings').write_text(json.dumps({'revision': 1, 'primary': 'codex-astra', 'fallback': None}))
+            (root/'prompt').write_text('Review {repo} #{num}, model {model}, marker {marker}, label {label}')
+            base = f'http://127.0.0.1:{server.server_port}'
+            env = dict(os.environ, GITHUB_API=base+'/forge', GITHUB_TOKEN_FILE=str(root/'token'), OPENHANDS_API=base,
+                LOCAL_BACKEND_API_KEY='test-only', PROFILES_DIR=str(profiles), REVIEW_SETTINGS_FILE=str(root/'settings'),
+                PROMPT_FILE=str(root/'prompt'), WORKSPACES_DIR='/tmp/reviews', GITHUB_OWNER='owner',
+                GITHUB_REPOS='owner/repo', BOT_NAME='test-bot', MARKER='[test-bot review]', POLL_SECONDS='1',
+                REVIEW_RUNS_DIR=str(root), PYTHONUNBUFFERED='1', REVIEW_FORGE_READ_SECONDS=read_seconds)
+            env.pop('REVIEW_AUTHOR', None)
+            poller = str(Path(__file__).with_name('github_review_poller.py'))
+            proc = subprocess.Popen([sys.executable, '-c', observe, poller], env=env, cwd=str(Path(__file__).parent),
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                started = ready.wait(HANG_GUARD)
+            finally:
+                proc.terminate(); output = proc.communicate(timeout=HANG_GUARD)[0]
+                server.shutdown(); server.server_close(); thread.join()
+        self.assertTrue(started, output)
+        timeouts = [line.split(': ')[1] for line in output.splitlines() if line.startswith('forge read timeout: ')]
+        self.assertTrue(timeouts, output)
+        return set(timeouts), output
+
+    def test_github_poller_lengthens_its_forge_read_with_the_setting(self):
+        timeouts, output = self.start_poller(str(HANG_GUARD))
+        self.assertEqual(timeouts, {f'{float(HANG_GUARD)}'}, output)
+        self.assertNotIn('ignored', output)
+
+    def test_github_poller_ignores_a_setting_that_would_shorten_its_forge_read(self):
+        timeouts, output = self.start_poller('5')
+        self.assertIn('REVIEW_FORGE_READ_SECONDS ignored: not a number of seconds from 20 to 86400; using 20', output)
+        self.assertEqual(timeouts, {'20'}, output)
+
     def run_restart(self, github, held=False, down=False, boundary=False, broken=False):
         """The receiver is killed while a review conversation runs and started again:
         the restarted service watches the same conversation, and its stale-label
@@ -724,15 +797,18 @@ class AdapterTests(unittest.TestCase):
                 if path == '/forge/search/issues':
                     query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)['q'][0]
                     if 'label:' in query:  # the restart recovery's search for working PRs
-                        items = [dict(item, labels=[{'name': n} for n in labels])] if 'hands-reviewing' in labels else []
+                        # HELD: the seeded stale PR, whatever the live labels, answered after the resumed
+                        # run released it, so recovery always meets it (a search index lags)
                         stale(); searched.set()
+                        listed = {'hands-reviewing'} if held else labels
+                        items = [dict(item, labels=[{'name': n} for n in listed])] if 'hands-reviewing' in listed else []
                     else:
                         items = [dict(item, labels=[{'name': n} for n in labels])]
                         polled.set()
                     result = {'items': items}
                 elif path == '/forge/repos/issues/search':
-                    result = [item] if 'hands-reviewing' in labels else []
-                    stale(); searched.set()
+                    stale(); searched.set()  # HELD: answered as above, after the resumed run released the PR
+                    result = [item] if held or 'hands-reviewing' in labels else []
                 elif down and self.command in ('POST', 'DELETE') and '/issues/1/labels' in path:
                     attempted.set(); self.send_response(503); self.send_header('Content-Length', '0'); self.end_headers(); return
                 elif path == '/forge/repos/owner/repo/pulls/1': result = {'state': 'open', 'head': {'sha': head}}
@@ -781,7 +857,10 @@ class AdapterTests(unittest.TestCase):
                 PROMPT_FILE=str(root/'prompt'), WORKSPACES_DIR='/tmp/reviews', REVIEW_POLL_SECONDS='1',
                 GITHUB_OWNER='owner', GITHUB_REPOS='owner/repo', REVIEW_ORG='owner',
                 BOT_NAME='test-bot', MARKER='[test-bot review]', POLL_SECONDS='1', HOOK_PORT=str(hook_port),
-                REVIEW_RUNS_DIR=str(root), PYTHONUNBUFFERED='1')
+                REVIEW_RUNS_DIR=str(root), PYTHONUNBUFFERED='1',
+                # every receiver and poller the tests start waits the hang guard on a forge read,
+                # not 20 s (the restart's recovery search is held by the fake)
+                REVIEW_FORGE_READ_SECONDS=str(HANG_GUARD))
             script = str(Path(__file__).with_name('github_review_poller.py' if github else 'review_hook.py'))
             runs_file = root / ('review-runs-github.json' if github else 'review-runs-gitea.json')
             def start(): return subprocess.Popen([sys.executable, script], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

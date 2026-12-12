@@ -20,9 +20,12 @@ content fixes inside existing skills. The current version is in `VERSION`.
   point the service's own order guarantees is later, and the only real-time
   constant left is a 300-second hang guard that a working path never
   reaches. The tests measure nothing and adapt to nothing.
-- hands: the Gitea receiver's forge request timeout (20 s) and its window for
-  the webhooks of its own label writes (60 s) can be lengthened, never
-  shortened, with `REVIEW_FORGE_READ_SECONDS` and `REVIEW_OWN_WINDOW_SECONDS`.
+- hands: the forge request timeout (20 s) of the Gitea receiver and of the
+  GitHub poller, and the Gitea receiver's window for the webhooks of its own
+  label writes (60 s), can be lengthened, never shortened, with
+  `REVIEW_FORGE_READ_SECONDS` and `REVIEW_OWN_WINDOW_SECONDS`,
+  up to one day; a value outside that range is ignored with a log line that
+  leaves the value out.
   They are settings for the tests; a real host does not set them. The
   receiver also logs `review released: REPO#N` once a run has released its
   pull request.

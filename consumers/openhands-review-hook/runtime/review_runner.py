@@ -33,10 +33,14 @@ def transient(error):
     return isinstance(error, (OSError, http.client.HTTPException))
 
 
+LONGEST_WAIT = 86400  # seconds: one day; the socket layer refuses a timeout past about 2**31 ms on Windows
+
+
 def longer_wait(name, default, log=lambda line: print(line, flush=True)):
     """A wait the environment variable NAME may lengthen, never shorten: unset, it is DEFAULT.
-    A value that is not a finite number, or is smaller than DEFAULT, is ignored with one log
-    line and DEFAULT is used. Meant for tests on a slow runner; a real host does not set it."""
+    A value that is not a finite number, is smaller than DEFAULT or larger than LONGEST_WAIT is
+    ignored with one log line and DEFAULT is used. Meant for tests on a slow runner; a real host
+    does not set it."""
     raw = os.environ.get(name)
     if raw is None:
         return default
@@ -44,8 +48,9 @@ def longer_wait(name, default, log=lambda line: print(line, flush=True)):
         value = float(raw)
     except ValueError:
         value = None
-    if value is None or value != value or value in (float('inf'), float('-inf')) or value < default:
-        log(f'{name} ignored: {raw!r} is not a number of seconds at least {default}; using {default}')
+    if value is None or value != value or not default <= value <= LONGEST_WAIT:
+        # the value itself is never logged: whatever was pasted there by mistake stays out of the log
+        log(f'{name} ignored: not a number of seconds from {default} to {LONGEST_WAIT}; using {default}')
         return default
     return value
 

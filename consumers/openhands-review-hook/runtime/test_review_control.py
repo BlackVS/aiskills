@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -25,6 +26,24 @@ HEAD = 'a' * 40
 HANG_GUARD = 300
 
 
+class GuardedHandler(Handler):
+    """review-control's handler with its socket timeout (10 s in Handler.setup) at the hang guard:
+    a test thread or a machine that stalls between connecting and sending cannot make the server
+    close the connection first."""
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(HANG_GUARD)
+
+
+def review_control_waits_at_hang_guard(test):
+    """review-control's own time limits at the hang guard for TEST: the Canvas check's budget (5 s)
+    and the refused-body drain (1 s). A case that exercises a deadline patches it inside itself,
+    around an answer held or trickled by the fake, so no result depends on the machine's speed."""
+    for name in ('CANVAS_CHECK_SECONDS', 'DRAIN_SECONDS'):
+        waits = patch.object(review_control, name, HANG_GUARD)
+        waits.start(); test.addCleanup(waits.stop)
+
+
 class FakeCanvas:
     """A stand-in for Canvas's settings read: answers every request with `status` (and `location`
     for a redirect), and records each request's path and headers. With `hold` set to an Event,
@@ -33,7 +52,8 @@ class FakeCanvas:
     extra header line follows every `pause` seconds until the test sets it, so the answer makes
     progress and completes only when the test says; with `trickle` set to a number, that many
     header lines go out, `pause` apart, and the answer completes. `asked` is set when a request
-    has arrived, `completed` only when a handler has written its whole answer, and `answered` when a
+    has arrived, `partial` once a handler has written a trickled header line, `completed` only when a
+    handler has written its whole answer, and `answered` when a
     handler has finished, completed or not (a caller that closed the connection ends it early). Its
     body is a marker that must never reach review-control's answer."""
     BODY = b'{"canvas-body-marker": "never echoed"}'
@@ -41,7 +61,7 @@ class FakeCanvas:
     def __init__(self, status=401):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.status, self.location, self.hold, self.trickle, self.pause, self.requests = status, None, None, None, 0.05, []
-        self.asked, self.completed, self.answered = threading.Event(), threading.Event(), threading.Event()
+        self.asked, self.partial, self.completed, self.answered = threading.Event(), threading.Event(), threading.Event(), threading.Event()
         fake = self
         class Answer(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -61,6 +81,7 @@ class FakeCanvas:
                             time.sleep(fake.pause)  # the answer's pace, not an expectation
                             self.wfile.write(f'X-Part: {part}\r\n'.encode())
                             self.wfile.flush()
+                            fake.partial.set()
                             part += 1
                     self.send_header('Content-Length', str(len(FakeCanvas.BODY)))
                     self.end_headers()
@@ -100,6 +121,7 @@ FINISH_429 = {'items': [finish_event('exceeded retry limit, last status: 429 Too
 
 class PolicyTests(unittest.TestCase):
     def setUp(self):
+        review_control_waits_at_hang_guard(self)
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         for name in ['codex-astra', 'claude-opus', 'claude-fable']:
@@ -141,7 +163,9 @@ class PolicyTests(unittest.TestCase):
                     now[0] = answer_at; self.target()
             headers = http.client.HTTPMessage(); headers['X-Session-API-Key'] = 'k'
             now[0] = 100.0
-            with patch.object(review_control.time, 'monotonic', lambda: now[0]),                  patch.object(review_control.threading, 'Thread', Worker),                  patch.object(review_control.urllib.request, 'build_opener', lambda *handlers: Opener()):
+            with patch.object(review_control.time, 'monotonic', lambda: now[0]), \
+                 patch.object(review_control, 'threading', types.SimpleNamespace(Thread=Worker)), \
+                 patch.object(review_control.urllib.request, 'build_opener', lambda *handlers: Opener()):
                 return review_control.canvas_admits(headers)
         self.assertTrue(run(100.0 + budget))  # complete at the deadline
         self.assertFalse(run(100.0 + budget + 0.001))  # complete just after it
@@ -155,7 +179,7 @@ class PolicyTests(unittest.TestCase):
         # deadline itself (below), so how fast this machine runs never decides a row
         guard = patch.object(review_control, 'CANVAS_CHECK_SECONDS', HANG_GUARD)
         guard.start(); self.addCleanup(guard.stop)
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         status_path = '/api/review-control/status'
         def send(headers, method='GET', path=status_path, body=None):
@@ -242,13 +266,20 @@ class PolicyTests(unittest.TestCase):
                     self.canvas.hold.set()
                 self.assertTrue(self.canvas.answered.wait(HANG_GUARD))
                 self.canvas.hold = None
-                # an answer that keeps making progress, each part well within the per-read timeout,
-                # and completes its headers only when the test says so: refused at the deadline, while
-                # Canvas is still sending (the order of events, not a number of seconds)
+                # an answer that keeps making progress and completes its headers only when the test says
+                # so: refused at the deadline, while Canvas is still sending. The deadline is an event
+                # here: review-control's wait for its worker ends once Canvas has sent part of its answer
+                # (the budget itself is test_canvas_check_waits_its_budget_and_counts_no_late_answer's)
                 self.canvas.trickle, self.canvas.requests = threading.Event(), []
-                self.canvas.asked.clear(); self.canvas.completed.clear(); self.canvas.answered.clear()
+                self.canvas.asked.clear(); self.canvas.partial.clear(); self.canvas.completed.clear(); self.canvas.answered.clear()
+                partial = self.canvas.partial
+                class WorkerUntilProgress(threading.Thread):
+                    def join(self, timeout=None):
+                        partial.wait(HANG_GUARD)
                 try:
-                    self.assertEqual(send([wrong])[0], 401)
+                    with patch.object(review_control, 'threading', types.SimpleNamespace(Thread=WorkerUntilProgress)):
+                        self.assertEqual(send([wrong])[0], 401)
+                    self.assertTrue(self.canvas.partial.is_set(), 'Canvas had sent part of its answer before the refusal')
                     # Canvas completes its answer only after the trickle is stopped below, whatever the
                     # timing; `answered` is no such mark, since review-control's worker ends the
                     # connection on its own (a read timeout, or more header lines than it takes)
@@ -370,7 +401,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_control_reports_problems_with_settings(self):
         review_policy.settings_path().write_text(json.dumps({'revision': 2, 'primary': 'ghost', 'fallback': None}))
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         try:
             url = f'http://127.0.0.1:{server.server_port}/api/review-control/settings'
@@ -406,7 +437,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((saved['revision'], review_policy.read_settings()['primary']), (1, 'claude-opus'))
 
     def test_connection_probe_authenticated_and_does_not_save(self):
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         url = f'http://127.0.0.1:{server.server_port}/api/review-control/test-provider'
         body = json.dumps({'base_url': 'https://example.com', 'api_key': 'test-only'}).encode()
@@ -428,12 +459,10 @@ class PolicyTests(unittest.TestCase):
         # first. Checked on any platform by peeking at the connection after the answer.
         import socket
         import review_control
-        # the drain's own time limit is a product constant of one second; a delayed handler could
-        # end the drain on it with body bytes still unread, so the test gives it the hang guard
-        drain_limit = patch.object(review_control, 'DRAIN_SECONDS', HANG_GUARD)
-        drain_limit.start(); self.addCleanup(drain_limit.stop)
+        # the drain's own time limit (1 s) is at the hang guard here (setUp): a delayed handler cannot
+        # end the drain with body bytes still unread
         unread, peeked = [], threading.Event()
-        class Peek(Handler):
+        class Peek(GuardedHandler):
             def finish(self):
                 super().finish()
                 self.connection.settimeout(0)
@@ -491,7 +520,7 @@ class PolicyTests(unittest.TestCase):
     def test_json_endpoints_refuse_bad_bodies_before_any_discovery(self):
         import http.client
         import subprocess
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         def send(method, path, body=b'', **headers):
             connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=HANG_GUARD)
@@ -544,7 +573,7 @@ class PolicyTests(unittest.TestCase):
         import io
         import subprocess
         from types import SimpleNamespace
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         base = f'http://127.0.0.1:{server.server_port}/api/review-control'
         headers = {'X-Session-API-Key': 'test-key', 'Content-Type': 'application/json'}
@@ -580,7 +609,7 @@ class PolicyTests(unittest.TestCase):
     def test_a_refused_selection_answers_409_naming_the_role_and_the_reason_and_saves_nothing(self):
         import io
         from types import SimpleNamespace
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         url = f'http://127.0.0.1:{server.server_port}/api/review-control/settings'
         headers = {'X-Session-API-Key': 'test-key', 'Content-Type': 'application/json'}
@@ -643,7 +672,7 @@ class PolicyTests(unittest.TestCase):
     def test_a_refusal_answered_to_another_action_is_that_endpoints_general_failure(self):
         import io
         from types import SimpleNamespace
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         base = f'http://127.0.0.1:{server.server_port}/api/review-control'
         headers = {'X-Session-API-Key': 'test-key', 'Content-Type': 'application/json'}
@@ -673,7 +702,7 @@ class PolicyTests(unittest.TestCase):
     def test_a_full_profile_store_answers_409_with_the_helper_counts_and_saves_nothing(self):
         import io
         from types import SimpleNamespace
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         url = f'http://127.0.0.1:{server.server_port}/api/review-control/settings'
         headers = {'X-Session-API-Key': 'test-key', 'Content-Type': 'application/json'}
@@ -696,7 +725,7 @@ class PolicyTests(unittest.TestCase):
         finally: server.shutdown(); server.server_close(); thread.join()
 
     def test_settings_with_secondary_prepare_a_switch_profile(self):
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         url = f'http://127.0.0.1:{server.server_port}/api/review-control/settings'
         headers = {'X-Session-API-Key': 'test-key', 'Content-Type': 'application/json'}
@@ -743,7 +772,7 @@ class PolicyTests(unittest.TestCase):
         # HTTPServer.server_bind names the server with socket.getfqdn, which took 35 s on GitHub's
         # macOS runners; the receivers listen on loopback and never use the name
         with patch('socket.getfqdn', side_effect=AssertionError('reverse lookup')):
-            server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+            server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         try:
             self.assertEqual((server.server_name, server.server_port), server.server_address[:2])
         finally:
@@ -757,7 +786,7 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn('\nHTTPServer(', hook)
 
     def test_authenticated_http(self):
-        server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+        server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         url = f'http://127.0.0.1:{server.server_port}/api/review-control/settings'
         try:
@@ -777,6 +806,9 @@ class PolicyTests(unittest.TestCase):
 
 class ForgeStatusTests(unittest.TestCase):
     """A receiver's last contact with its forge (ForgeStatus), and how the control API shows it."""
+
+    def setUp(self):
+        review_control_waits_at_hang_guard(self)
 
     def test_contact_errors_are_short_fixed_text(self):
         import socket, ssl
@@ -843,7 +875,7 @@ class ForgeStatusTests(unittest.TestCase):
             canvas = FakeCanvas(401)
             self.addCleanup(canvas.close)
             with patch.dict(os.environ, {'REVIEW_RUNS_DIR': temp, 'LOCAL_BACKEND_API_KEY': 'test-key', 'OPENHANDS_API': canvas.url}):
-                server = LocalHTTPServer(('127.0.0.1', 0), Handler)
+                server = LocalHTTPServer(('127.0.0.1', 0), GuardedHandler)
                 thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
                 url = f'http://127.0.0.1:{server.server_port}/api/review-control/status'
                 try:
@@ -862,7 +894,8 @@ class RunnerTests(unittest.TestCase):
     def test_a_wait_setting_only_lengthens_the_wait(self):
         from review_runner import longer_wait
         cases = [(None, 20, []), ('300', 300.0, []), ('20', 20.0, []), ('many', 20, ['ignored']),
-                 ('nan', 20, ['ignored']), ('inf', 20, ['ignored']), ('5', 20, ['ignored']), ('-1', 20, ['ignored'])]
+                 ('nan', 20, ['ignored']), ('inf', 20, ['ignored']), ('5', 20, ['ignored']), ('-1', 20, ['ignored']),
+                 ('86400', 86400.0, []), ('86401', 20, ['ignored']), ('1e20', 20, ['ignored'])]
         for raw, want, logged in cases:
             with self.subTest(raw):
                 lines = []
@@ -871,7 +904,13 @@ class RunnerTests(unittest.TestCase):
                     if raw is None: os.environ.pop('TEST_WAIT_SECONDS', None)
                     self.assertEqual(longer_wait('TEST_WAIT_SECONDS', 20, log=lines.append), want)
                 self.assertEqual(len(lines), len(logged), lines)
-                if logged: self.assertIn('TEST_WAIT_SECONDS ignored', lines[0])
+                if logged:
+                    self.assertEqual(lines, ['TEST_WAIT_SECONDS ignored: not a number of seconds from 20 to 86400; using 20'])
+        # the log line never holds the value, a credential pasted there by mistake included
+        lines = []
+        with patch.dict(os.environ, {'TEST_WAIT_SECONDS': 'aimem_user_secret-value'}):
+            self.assertEqual(longer_wait('TEST_WAIT_SECONDS', 20, log=lines.append), 20)
+        self.assertEqual(len(lines), 1); self.assertNotIn('secret-value', lines[0])
 
     def execute(self, quota=True, selected='codex-astra', both_fail=False, changed=False, timeout=False, completed_first=False, error_events=None, settings_error=None, problems=None,
                 finished=False, comment_after_calls=None, clock=None,
