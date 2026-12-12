@@ -100,3 +100,22 @@ Responses API, which most proxied upstreams do not serve (details and the
    template once; every site inherits it on its next render.
 3. `python3 consumers/openhands-review-hook/render.py --check`, then bump
    VERSION/CHANGELOG. Sites re-render on their next update.
+
+## Settings for tests only
+
+Two waits can be lengthened through the environment: the forge read of both
+services, the Gitea receiver (`review_hook.py`) and the GitHub poller
+(`github_review_poller.py`), and the Gitea receiver's window for its own
+webhooks. They exist so that the runtime tests can run on a slow
+runner; a real host does not set them.
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `REVIEW_FORGE_READ_SECONDS` | 20 | The socket timeout of each request to the forge, in the receiver and in the poller. The poller's retries and their backoff stay as they are. |
+| `REVIEW_OWN_WINDOW_SECONDS` | 60 | How long the Gitea receiver expects the webhook of one of its own label writes. |
+
+A setting can only lengthen its wait, up to one day (86400 seconds; the
+socket layer refuses a much longer timeout on Windows). A value that is not a
+number, one smaller than the default or one above a day is ignored with one
+log line at start that names the setting but not the value, and the default
+is used.

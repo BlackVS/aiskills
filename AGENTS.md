@@ -43,7 +43,11 @@ Releases: a release is a `vX.Y.Z` tag on a commit of `main`, made after the
 PR that rolls `## [Unreleased]` into `## [X.Y.Z]` and sets `VERSION` has
 merged: run the Release workflow on `main` with the version (it creates the
 tag; this is how an agent releases, since it cannot push tags) or push the
-tag. `.github/workflows/release.yml` (steps in `.github/release.sh`, tested by
+tag. Before the tag, run the CI workflow by hand on `main` with
+`os` `["macos-latest"]` and `ref` the full SHA of the commit to release (the
+release preparation's merge commit); tag only once that run is green. A red
+run gets a fix pull request and no tag is spent: the release workflow's own
+macOS jobs then only repeat a check that has passed. `.github/workflows/release.yml` (steps in `.github/release.sh`, tested by
 `tests/test_release.py`) refuses a commit that is not on `main`, a version
 that does not match `VERSION` and a missing changelog section, and publishes
 the section as the release notes. The one-liners install the latest release
