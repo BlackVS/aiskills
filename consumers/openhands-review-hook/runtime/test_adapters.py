@@ -19,8 +19,9 @@ from pathlib import Path
 
 
 # The only real-time constant of these tests: a ceiling for a wait that only a hang reaches. A working
-# path never comes near it, and no test asserts it as an expectation: each test waits for an event of
-# the service's own order (a webhook's answer, a poll's read, a file the run writes), never for time.
+# path never comes near it, and no test asserts it as an expectation: each test waits only on what the
+# service itself reports (its answer to a request, a request it sends to a fake, a line of its log), never
+# on a side effect such as a file it writes or a sender that returned, and never for time.
 HANG_GUARD = 300
 
 
@@ -73,6 +74,33 @@ class FakeServer(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
             super().handle_error(request, client_address)
+
+
+class Service:
+    """A receiver or poller a test started, its output read as it comes. A test waits on a line
+    the service prints, never on a file it writes: the run file is cleared before the PR is
+    released, so its state proves no release. A test that waits on a line depends on its text:
+    an edit of the line fails the test, loudly."""
+
+    def __init__(self, args, env, **options):
+        self.proc = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **options)
+        self.lines, self.added = [], threading.Condition()
+        self.reader = threading.Thread(target=self.read, daemon=True); self.reader.start()
+
+    def read(self):
+        for line in self.proc.stdout:
+            with self.added:
+                self.lines.append(line); self.added.notify_all()
+
+    def logged(self, text):
+        """The service printed TEXT, waited for under the hang guard."""
+        with self.added:
+            return self.added.wait_for(lambda: any(text in line for line in self.lines), HANG_GUARD)
+
+    def stop(self):
+        """Stop the service; its whole output."""
+        self.proc.terminate(); self.proc.wait(timeout=HANG_GUARD); self.reader.join(HANG_GUARD)
+        return ''.join(self.lines)
 
 
 class AdapterTests(unittest.TestCase):
@@ -139,6 +167,7 @@ class AdapterTests(unittest.TestCase):
         ambiguous_notes = []  # AMBIGUOUS: the notes posted on PR 3
         held, release, second_read = threading.Event(), threading.Event(), threading.Event()  # RACED
         gate = {'armed': False}
+        hold_comments = []  # OWN: one entry per start whose worker's next comments read waits for settle()
         cycles = []  # one entry per poll (GitHub) or sweep (Gitea) begun
         cycle_started, cycle_go = threading.Event(), threading.Event()
         def refuse():
@@ -240,6 +269,13 @@ class AdapterTests(unittest.TestCase):
                 elif path == '/forge/repos/owner/repo/issues/1/comments':
                     if self.command == 'POST':
                         (fallback_notes if 'ran on the fallback profile' in body.get('body', '') else failures).append(body)
+                    elif hold_comments and hold_comments.pop():
+                        # the worker's first read after a start waits until the receiver has handled the
+                        # webhook of every label change so far: the run cannot end, and drop its counts,
+                        # before a late echo was counted against them. The receiver answers before it
+                        # handles a webhook, so a sender that returned proves nothing; its answer to one
+                        # more webhook that changes nothing comes only after the last echo was handled
+                        settle()
                     query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     if query.get('page') == ['2']:
                         result = [{'user': {'login': 'test-bot'}, 'body': f'[test-bot review] reviewed at head {head}\n\nVERDICT\nREADY_FOR_HUMAN_MERGE'}]
@@ -248,12 +284,8 @@ class AdapterTests(unittest.TestCase):
                         if len(starts) >= 2:
                             link = f'<http://127.0.0.1:{self.server.server_port}/forge/repos/owner/repo/issues/1/comments?since=x&page=2>; rel="next"'
                 elif path == '/api/conversations':
-                    if own and own != 'quiet':
-                        # a review starts only once the receiver has handled the webhook of every label change
-                        # so far (each sender returns after the receiver answered it): the run cannot end, and
-                        # drop its counts, before a late echo was counted against them. QUIET loses its
-                        # echoes on purpose and is not held.
-                        for sender in echo_threads[:]: sender.join(HANG_GUARD)
+                    if own and own != 'quiet':  # QUIET loses its echoes on purpose and is not held
+                        hold_comments.append(True)  # answered at once; the worker's next comments read is held
                     starts.append(body); result = {'id': str(len(starts))}
                 elif path.endswith('/events/search'):
                     result = {'items': [{'kind': 'ConversationErrorEvent', 'code': 'ACPPromptError', 'detail': 'limit: {"errorKind":"rate_limit"}'}]}
@@ -775,15 +807,13 @@ class AdapterTests(unittest.TestCase):
         posted, done, searched, attempted = threading.Event(), threading.Event(), threading.Event(), threading.Event()
         polled = threading.Event()  # GitHub: the poll loop began, so the start's recovery has returned
         watched = threading.Event()  # the new conversation's first watch read, which follows its saved record
+        service = []  # the service now running
         def stale():
-            # HELD: the search answers as the PR stood when it was asked, after the run has ended
-            # (a search index lags; the run takes no time): only the run's own claim keeps recovery off.
-            # The run's last step the test can see: the refused label write (DOWN, the run is kept and
-            # returns), or its record leaving the run state file.
+            # HELD: the search answers as the PR stood when it was asked, after the resumed run released
+            # it (a search index lags; the run takes no time): only the record of the resumed runs keeps
+            # recovery off. The service says when it released the PR.
             if held:
-                (attempted if down else done).wait(HANG_GUARD)
-                if not down:
-                    wait_until(lambda: stored_size(runs_file) in (None, 2))
+                service[-1].logged('review released: owner/repo#1')
         item = {'repository_url': 'https://example.test/repos/owner/repo', 'repository': {'full_name': 'owner/repo'}, 'number': 1, 'title': 'test'}
         class Fake(BaseHTTPRequestHandler):
             def log_message(self, *args): pass
@@ -863,7 +893,8 @@ class AdapterTests(unittest.TestCase):
                 REVIEW_FORGE_READ_SECONDS=str(HANG_GUARD))
             script = str(Path(__file__).with_name('github_review_poller.py' if github else 'review_hook.py'))
             runs_file = root / ('review-runs-github.json' if github else 'review-runs-gitea.json')
-            def start(): return subprocess.Popen([sys.executable, script], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            def start():
+                service.append(Service([sys.executable, script], env)); return service[-1]
             wait_for = wait_until
             if held:
                 now = time.time()
@@ -872,16 +903,6 @@ class AdapterTests(unittest.TestCase):
                     'choices': ['codex-astra'], 'reading': None, 'head': head, 'since': '2026-01-01T00:00:00Z',
                     'attempt': 0, 'conversation': 'conv-0', 'started': now - 7200, 'deadline': now - 4500, 'posted': True}}))
                 proc = start(); outputs = []
-                # DOWN: after the refused label write the run keeps its record and ends; nothing of it
-                # reaches the forge or Canvas again, so the test waits for the service's own log line.
-                # The test depends on that line's text: an edit of it fails here, loudly.
-                lines, kept = [], threading.Event()
-                def read_output():
-                    for line in proc.stdout:
-                        lines.append(line)
-                        if 'posted review kept for the next start: owner/repo#1' in line: kept.set()
-                reader = threading.Thread(target=read_output, daemon=True)
-                if down: reader.start()
                 try:
                     success = (attempted if down else done).wait(HANG_GUARD)
                     self.assertTrue(wait_for(searched.is_set), 'the service never ran its recovery')
@@ -893,14 +914,11 @@ class AdapterTests(unittest.TestCase):
                         noop = json.dumps({'action': 'synchronized', 'repository': {'full_name': 'owner/repo'}}).encode()
                         self.assertEqual(deliver(urllib.request.Request(f'http://127.0.0.1:{hook_port}/hooks/gitea', data=noop,
                             headers={'X-Gitea-Signature': hmac.new(b'test-only', noop, hashlib.sha256).hexdigest()})), 204)
-                    if down:
-                        self.assertTrue(kept.wait(HANG_GUARD), 'the service never logged that it kept the posted review')
+                    if down:  # after the refused label write the run keeps its record and ends
+                        self.assertTrue(proc.logged('posted review kept for the next start: owner/repo#1'),
+                                        'the service never logged that it kept the posted review')
                 finally:
-                    proc.terminate()
-                    if down:
-                        proc.wait(timeout=HANG_GUARD); reader.join(HANG_GUARD); outputs.append(''.join(lines))
-                    else:
-                        outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
+                    outputs.append(proc.stop())
                     server.shutdown(); server.server_close(); thread.join()
                 self.assertTrue(success, outputs[-1])
                 self.assertNotIn('restarted mid-run', outputs[0]); self.assertNotIn('recover error', outputs[0])
@@ -934,7 +952,7 @@ class AdapterTests(unittest.TestCase):
                     self.assertEqual(deliver(request), 204)
                 if broken:
                     started = wait_for(lambda: len(starts) == 1)
-                    proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
+                    outputs.append(proc.stop())
                     self.assertTrue(started, outputs[-1])
                     self.assertIn('run state not updated for the new request: owner/repo#1', outputs[-1])
                     self.assertEqual(labels, {'hands-reviewing'})
@@ -942,7 +960,7 @@ class AdapterTests(unittest.TestCase):
                 # the run file is read once, after the process ended: a read while the service replaces
                 # it can make that replacement fail on Windows
                 started = watched.wait(HANG_GUARD)
-                proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
+                outputs.append(proc.stop())
                 self.assertTrue(started, outputs[-1])
                 self.assertEqual(labels, {'hands-reviewing'})
                 record = json.loads(runs_file.read_text())['owner/repo#1']
@@ -952,9 +970,9 @@ class AdapterTests(unittest.TestCase):
                 self.assertTrue(wait_for(searched.is_set), 'the restarted service never ran its recovery')
                 posted.set()  # the review comment lands after the restart
                 success = done.wait(HANG_GUARD)
-                wait_for(lambda: stored_size(runs_file) == 2)  # the run logs its completion, then drops its record
+                self.assertTrue(proc.logged('review released: owner/repo#1'), 'the resumed run never released the PR')
             finally:
-                proc.terminate(); outputs.append(proc.communicate(timeout=HANG_GUARD)[0])
+                outputs.append(proc.stop())
                 server.shutdown(); server.server_close(); thread.join()
             self.assertTrue(success, outputs[-1])
             self.assertIn('review attempt: owner/repo#1', outputs[0]); self.assertIn('conversation=conv-1', outputs[0])

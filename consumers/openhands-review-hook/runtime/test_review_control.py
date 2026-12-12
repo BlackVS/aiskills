@@ -276,8 +276,17 @@ class PolicyTests(unittest.TestCase):
                 class WorkerUntilProgress(threading.Thread):
                     def join(self, timeout=None):
                         partial.wait(HANG_GUARD)
+                def opener_at_hang_guard(*handlers):
+                    # review-control's opener with every read given the hang guard: the budget above is
+                    # also the worker's socket timeout, and a worker whose read expired before Canvas's
+                    # first part would leave `partial` unset. Only that part decides the join here.
+                    opener = urllib.request.build_opener(*handlers)
+                    opener.open = lambda request, data=None, timeout=None: type(opener).open(opener, request, data, HANG_GUARD)
+                    return opener
+                request_module = types.SimpleNamespace(**{**vars(urllib.request), 'build_opener': opener_at_hang_guard})
                 try:
-                    with patch.object(review_control, 'threading', types.SimpleNamespace(Thread=WorkerUntilProgress)):
+                    with patch.object(review_control, 'threading', types.SimpleNamespace(Thread=WorkerUntilProgress)), \
+                            patch.object(review_control, 'urllib', types.SimpleNamespace(request=request_module)):
                         self.assertEqual(send([wrong])[0], 401)
                     self.assertTrue(self.canvas.partial.is_set(), 'Canvas had sent part of its answer before the refusal')
                     # Canvas completes its answer only after the trickle is stopped below, whatever the

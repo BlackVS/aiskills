@@ -280,6 +280,7 @@ def run_review(repo, num, title, label, profile, resume=None):
     finally:
         with lock:
             in_flight.discard((repo, num))
+        log(f"review released: {repo}#{num}")
 
 
 def resume_runs():

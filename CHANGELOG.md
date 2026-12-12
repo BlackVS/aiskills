@@ -27,8 +27,9 @@ content fixes inside existing skills. The current version is in `VERSION`.
   up to one day; a value outside that range is ignored with a log line that
   leaves the value out.
   They are settings for the tests; a real host does not set them. The
-  receiver also logs `review released: REPO#N` once a run has released its
-  pull request.
+  Gitea receiver and the GitHub poller also log `review released: REPO#N`
+  once a run has released its pull request, and the tests wait on that line
+  instead of on the run file.
 
 ## [1.51.0] - 2026-12-11
 
