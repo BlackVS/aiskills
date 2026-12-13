@@ -344,9 +344,12 @@ For an aimem project, pass the value of the project's review gates record:
 - `--external-review required --review-author external=LOGIN` where it
   says required, with LOGIN the account it names.
 
-Where the record is not set, it is unknown: ask a person, and never pass
-`none` for it. forge-gates' `merge-check` reads the record itself and gives
-this helper's document.
+Where the record is not set (exit 0 with status `not_set` for the
+project), the rule before 1.51.0 applies: run this helper as before, with
+both default reviews, the external one counted from the accounts trusted as
+before. Where the record cannot be read, it is unknown: ask a person, and
+never pass `none` for it. forge-gates' `merge-check` reads the record itself
+and gives this helper's document.
 
 ## Reading the result
 

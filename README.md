@@ -651,6 +651,17 @@ GitLab from Git's credential helper, as `verify-delivery` reads it. Tests:
 `tests/test_forge_gates.py`, `tests/test_check_links.py` and
 `tests/test_pre_push.py`.
 
+In an aimem project, `request-review`, `wait-review`, `gates` and
+`merge-check` take the external review policy from the project's review
+gates record, read with `aimem project gates show --json` in the checkout.
+What a host needs before it takes the skill set is an aimem client of v0.20.0
+or later; an older one stops these commands with exit 7 and a line that says
+to upgrade it. A project whose record is not set keeps the rule before
+1.51.0 (the external review is required, from the accounts trusted as
+before), and the summary line names `aimem project gates set`, the command a
+person runs on the hub host to set it. Any other failure to read the record
+stops the command with exit 7: ask a person (`skills/forge-gates/SKILL.md`).
+
 ## Compatibility rules
 
 The set is used from Linux, Windows and macOS (all three in CI), in

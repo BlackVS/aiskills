@@ -61,6 +61,26 @@ def answer(status="set", external=None, reviewer=None, project=PROJECT, code=0, 
 
 OLD_USAGE = b"aimem: usage: aimem project repo set --project <p> --kind github|gitea|gitlab --url <clone URL>\n"
 
+# aimem's stderr for the failed reads of the table in the pull request's description (criterion 1),
+# as v0.20.0 and v0.21.0 print them; each is exit 1 with nothing on stdout.
+NO_GRANT = (b"aimem: the hub refused to read project widgets's review gates: token scope or current grant does not "
+            b"permit reading this project's review gates; check the checkout's credential (aimem task-token "
+            b"show-source); an operator reissues or re-grants it; no other credential is substituted; unknown, not "
+            b"\"no external review\"\n")
+HUB_DOWN = (b"aimem: project widgets's review gates could not be read: hub unreachable: Get \"https://127.0.0.1:50780/"
+            b"v1/projects/widgets/review-gates\": dial tcp 127.0.0.1:50780: connectex: No connection could be made "
+            b"because the target machine actively refused it.; unknown, not \"no external review\"\n")
+OLD_HUB = (b"aimem: the hub refused to read project widgets's review gates: ordinary token is not authorized for this "
+           b"endpoint; check the checkout's credential (aimem task-token show-source); an operator reissues or "
+           b"re-grants it; no other credential is substituted; unknown, not \"no external review\"\n")
+FORMER = {"external_review": "required", "source": "former", "project": PROJECT, "rule": "former", "why": "not set"}
+
+
+def failed(stderr):
+    """The stop line of a read that failed with STDERR, its first line cut as forge_gates cuts it."""
+    line = stderr.decode().splitlines()[0]
+    return bound("could not be read: " + (line[:fg.MAX_CAUSE] + "..." if len(line) > fg.MAX_CAUSE else line))
+
 
 def version(text, code=0):
     return subprocess.CompletedProcess(["aimem", "--version"], code, stdout=text, stderr=b"")
@@ -128,6 +148,26 @@ class Record:
     def aimem_calls(self):
         return [c for c, _ in self.runner.calls if c[0] == "aimem"]
 
+    def against_1_50(self, run):
+        """RUN (returning code, document and summary line) in a not-set project, then again in a fresh
+        fixture with the record logic off, which is release 1.50's path. The two must agree but for the
+        document's review_gates and the summary line's former-rule note."""
+        code, doc, line = run()
+        text = self.err.getvalue() if isinstance(self, MergeCheckRecord) else self.output
+        self.assertEqual(text.count("has no review gates record"), 1, "one line per command, not one per read")
+        self.assertEqual([c for c in self.aimem_calls() if c[:2] != ["aimem", "--version"]],
+                         [["aimem", "project", "gates", "show", "--json"]], "one read of the record")
+        self.tearDown()
+        self.setUp()
+        with mock.patch.object(fg, "POLICY_COMMANDS", ()):
+            code0, doc0, line0 = run()
+        self.assertEqual(self.aimem_calls(), [], "release 1.50 reads no record")
+        self.assertEqual(doc.pop("review_gates"), FORMER)
+        self.assertEqual((code, doc), (code0, doc0))
+        self.assertEqual(line, f"{line0}; {fg.former_line(PROJECT)}")
+        self.assertNotIn("example", fg.former_line(PROJECT), "the line names no hub")
+        return code, doc
+
     def args(self, *extra, where=None):
         """The arguments of a run in the checkout (or WHERE): no policy option unless EXTRA names one."""
         base = tfg.Gates.ARGS[self.forge][:]
@@ -193,13 +233,70 @@ class RequestRecord(Record, tfg.Gates, unittest.TestCase):
         code, doc = self.request("--dry-run")
         self.assertEqual((code, doc["outcome"]), (3, "refused"))
 
-    def test_not_set_stops(self):
-        code, doc = self.request()
-        self.assert_stopped(code, doc, bound("not set"))
+    def request_line(self, *extra):
+        code, doc = self.request(*extra)
+        return code, doc, self.output.splitlines()[-1]
 
-    def test_not_set_stops_a_dry_run(self):
+    def test_row_1_not_set_is_release_1_50(self):
+        code, doc = self.against_1_50(self.request_line)
+        self.assertEqual((code, doc["outcome"]), (0, "review_found"))
+
+    def test_row_1_not_set_is_release_1_50_in_a_dry_run(self):
+        code, doc = self.against_1_50(lambda: self.request_line("--dry-run"))
+        self.assertEqual(code, 0, json.dumps(doc, indent=1))
+
+    def test_row_3_a_cleared_record_answers_as_not_set(self):
+        """The hub keeps no trace of a cleared record: its answer is row 1's, and so is the rule."""
+        self.record(answer(status="not_set"))
+        self.against_1_50(self.request_line)
+
+    def test_row_4_a_token_without_a_grant_stops(self):
+        self.record(answer(code=1, stderr=NO_GRANT))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, failed(NO_GRANT))
+
+    def test_row_5_a_hub_that_does_not_answer_stops(self):
+        self.record(answer(code=1, stderr=HUB_DOWN))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, failed(HUB_DOWN))
+
+    def test_row_5_a_failed_read_stops_a_dry_run(self):
+        self.record(answer(code=1, stderr=HUB_DOWN))
         code, doc = self.request("--dry-run")
-        self.assert_stopped(code, doc, bound("not set"))
+        self.assert_stopped(code, doc, failed(HUB_DOWN))
+
+    def test_row_6_a_client_older_than_v0_20_0_stops(self):
+        self.record(answer(code=1, stderr=OLD_USAGE), version=version(b"aimem v0.19.0\n"))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, OLD_CLIENT.format(refused=""))
+
+    def test_row_7_a_project_the_hub_does_not_know_stops(self):
+        self.record(answer(code=1, stderr=NO_GRANT))  # the hub answers it as row 4
+        code, doc = self.request()
+        self.assert_stopped(code, doc, failed(NO_GRANT))
+
+    def test_row_8_a_hub_older_than_v0_20_0_stops(self):
+        self.record(answer(code=1, stderr=OLD_HUB))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, failed(OLD_HUB))
+
+    def test_a_not_set_answer_for_another_project_stops(self):
+        self.record(answer(status="not_set", project="other"))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, bound("the answer is not one forge_gates can read"))
+
+    def test_a_not_set_answer_with_review_gates_stops(self):
+        raw = json.dumps({"project": PROJECT, "status": "not_set",
+                          "review_gates": {"external_review": "none"}}).encode()
+        self.record(answer(raw=raw))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, bound("the answer is not one forge_gates can read"))
+
+    def test_a_not_set_answer_without_review_gates_stops(self):
+        """Only a review_gates member present and null is aimem's "no record"; an omitted one is no answer."""
+        self.record(answer(raw=json.dumps({"project": PROJECT, "status": "not_set"}).encode()))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, bound("the answer is not one forge_gates can read"))
 
     def test_unreadable_answers_stop(self):
         cases = {
@@ -518,9 +615,17 @@ class WaitRecord(Record, tfg.Gates, unittest.TestCase):
         code, doc = self.run_fg("wait-review", "--head", "zz", "--timeout", "0", args=self.args())
         self.assertEqual((code, doc["error"]["kind"]), (2, "usage"))
 
+    def test_not_set_is_release_1_50(self):
+        def run():
+            code, doc = self.wait()
+            return code, doc, self.output.splitlines()[-1]
+        code, doc = self.against_1_50(run)
+        self.assertEqual((code, doc["outcome"]), (0, "review_found"))
+
     def test_unknown_stops(self):
+        self.record(answer(code=1, stderr=HUB_DOWN))
         code, doc = self.wait()
-        self.assertEqual((code, doc["outcome"], doc["review_gates"]["detail"]), (7, "policy_unknown", bound("not set")))
+        self.assertEqual((code, doc["outcome"], doc["review_gates"]["detail"]), (7, "policy_unknown", failed(HUB_DOWN)))
         self.assertEqual(self.fake.requests, [])
         self.assertEqual(self.clock.sleeps, [])
 
@@ -565,16 +670,76 @@ class GatesRecord(Record, tfg.Gates, unittest.TestCase):
         code, doc = self.gates()
         self.assertEqual((code, doc["status"]), (3, "not_ready"))
 
+    def gates_line(self):
+        code, doc = self.gates()
+        return code, doc, self.output.splitlines()[-1]
+
+    def test_not_set_is_release_1_50(self):
+        code, doc = self.against_1_50(self.gates_line)
+        self.assertEqual((code, doc["status"]), (0, "ready"))
+
+    def test_not_set_without_the_external_review_is_release_1_50(self):
+        def run():
+            self.comments[:] = [c for c in self.comments if "example-bot" not in c["body"]]
+            self.publish_comments()
+            return self.gates_line()
+        code, doc = self.against_1_50(run)
+        self.assertNotEqual(code, 0, "the external review is still required")
+
     def test_unknown_stops_before_any_forge_read(self):
+        self.record(answer(code=1, stderr=HUB_DOWN))
         code, doc = self.gates()
         self.assertEqual((code, doc["status"], doc["ready"], doc["checks"]), (7, "policy_unknown", False, []))
-        self.assertEqual(doc["review_gates"]["detail"], bound("not set"))
+        self.assertEqual(doc["review_gates"]["detail"], failed(HUB_DOWN))
         self.assertEqual(self.fake.requests, [], "nothing is read on the forge")
-        self.assertEqual(self.output.splitlines()[-1], f"gates: {bound('not set')}")
+        self.assertEqual(self.output.splitlines()[-1], f"gates: {failed(HUB_DOWN)}")
 
     def test_option_none_over_an_unknown_record_stops(self):
         code, doc = self.gates("--external-review", "none")
         self.assertEqual((code, doc["review_gates"]["detail"]), (7, bound("not set", refused=True)))
+
+    def test_a_set_without_local_names_its_remedy_not_the_record(self):
+        """Not set: a --review set without a review named local is refused as under every set record, and
+        the refusal names its remedy; no record would make it pass, so no gates command is named."""
+        extra = ["--review", r"internal=(?m)^\[oh-code-review high\] reviewed at head (?P<sha>[0-9a-f]{7,40})",
+                 "--review", r"external=(?m)^\[example-bot review\] reviewed at head (?P<sha>[0-9a-f]{7,40})"]
+        message = ("a review policy requires the local review: --review configures no review named local: "
+                   "name the local review `local` in --review")
+        code, doc = self.gates(*extra)
+        self.assertEqual((code, doc["error"]["kind"], doc["error"]["message"]), (2, "usage", message))
+        self.assertEqual(self.fake.requests, [], "nothing is read on the forge")
+        self.assertEqual(self.output.splitlines()[-1], f"gates: usage error: {message}")
+        self.assertNotIn("aimem project gates set", self.output)
+
+    def test_a_not_set_answer_without_review_gates_stops_before_any_forge_read(self):
+        self.record(answer(raw=json.dumps({"project": PROJECT, "status": "not_set"}).encode()))
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], doc["review_gates"]["detail"]),
+                         (7, "policy_unknown", bound("the answer is not one forge_gates can read")))
+        self.assertEqual(self.fake.requests, [], "nothing is read on the forge")
+
+    def test_fewer_reviews_than_the_former_rule_asks_for_the_record(self):
+        """Not set: asking for fewer reviews than the former rule is refused, and the refusal asks for the
+        record and names the command that sets it, on the line and in the document, once."""
+        ask = (". Project widgets has no review gates record, and without one no fewer reviews than the rule "
+               "before 1.51.0 (the local and the external review) can be asked for. A person sets the record on "
+               "the hub host with `aimem project gates set --project widgets --external required --reviewer "
+               "LOGIN` (or `--external none`)")
+        cases = {
+            ("--required-reviews", "1"):
+                "the external review is required: --required-reviews 1 would read fewer than the 2 configured reviews",
+            ("--review", r"local=(?m)^\[oh-code-review high\] reviewed at head (?P<sha>[0-9a-f]{7,40})"):
+                "the external review is required, and --review configures no review named external",
+        }
+        for extra, message in cases.items():
+            with self.subTest(extra=extra):
+                self.fake.requests.clear()
+                code, doc = self.gates(*extra)
+                self.assertEqual((code, doc["error"]["kind"], doc["error"]["message"]), (2, "usage", message + ask))
+                self.assertEqual(self.fake.requests, [], "nothing is read on the forge")
+                line = self.output.splitlines()[-1]
+                self.assertTrue(line.endswith(message + ask), line)
+                self.assertEqual(self.output.count("aimem project gates set"), 2, "once on the line, once in the document")
 
 
 class GiteaRecord(Record, tfg.Gates, unittest.TestCase):
@@ -629,9 +794,22 @@ class MergeCheckRecord(Record, unittest.TestCase):
         self.assertEqual(self.err.getvalue().splitlines()[-1], f"merge-check: {doc['verdict']}; this run's --external-review "
                          "required names the external review (the record of project widgets: not set)")
 
+    def merge_check_line(self, **kw):
+        code, doc = self.merge_check(**kw)
+        return code, doc, self.err.getvalue().splitlines()[-1]
+
+    def test_not_set_is_release_1_50(self):
+        code, doc = self.against_1_50(self.merge_check_line)
+        self.assertEqual((code, doc["verdict"]), (0, "confirmed"))
+
+    def test_not_set_without_the_external_review_is_release_1_50(self):
+        code, doc = self.against_1_50(lambda: self.merge_check_line(drop_external=True))
+        self.assertNotEqual(code, 0, "the external review is still required")
+
     def test_unknown_stops_with_no_verdict(self):
+        self.record(answer(code=1, stderr=HUB_DOWN))
         code, doc = self.merge_check()
-        self.assertEqual((code, doc["verdict"], doc["error"]["message"]), (7, "policy_unknown", bound("not set")))
+        self.assertEqual((code, doc["verdict"], doc["error"]["message"]), (7, "policy_unknown", failed(HUB_DOWN)))
 
     def test_none_confirms_on_the_local_review(self):
         self.record(answer(external="none"))

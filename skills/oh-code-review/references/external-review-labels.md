@@ -140,10 +140,14 @@ authority):
     the record names.
   - **none:** never add the label. Nobody reviews from outside, and a label
     there only waits forever.
-  - **not set, or it cannot be read:** the answer is unknown. Ask the person
-    instead of labelling, and never read it as none.
+  - **not set:** the rule before 1.51.0 applies: request the review, which
+    counts from the accounts trusted as before. A person sets the record with
+    `aimem project gates set`.
+  - **it cannot be read:** the answer is unknown. Ask the person instead of
+    labelling, and never read it as none or as not set.
   forge-gates' `request-review` applies the same record: it refuses under
-  none and stops with exit 7 when the answer is unknown.
+  none, requests the review when the record is not set, and stops with
+  exit 7 when the answer is unknown.
 - Gitea: org-wide labels; every repo of the org that hands can clone.
 - GitHub: only repos hands polls (it cannot receive webhooks from GitHub).
   Labels are per repo; hands creates the full request set (`review-this`

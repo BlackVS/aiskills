@@ -9,6 +9,17 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+**Before upgrading:** bring the aimem clients to v0.20.0 or later. Setting
+each aimem project's review gates record is no longer needed before a host
+takes this release: a project without a record keeps the rule before 1.51.0.
+A project whose commands pass `--required-reviews` below the configured
+reviews, or a `--review` set without a review named `external`, is refused
+with exit 2 until its record is set on the hub
+(`aimem project gates set --project P --external none`, or `--external
+required --reviewer LOGIN`). A `--review` set without a review named
+`local` is refused with exit 2 whether the record is set or not: name the
+local review `local` in `--review`.
+
 ### Changed
 
 - hands: the Auto Reviews page says why Save is unavailable. A line under
@@ -24,6 +35,30 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ### Fixed
 
+- forge-gates: an aimem project whose review gates record is not set keeps
+  the rule before 1.51.0 instead of stopping with exit 7, so a host can take
+  the release before every project has its record. `request-review`,
+  `wait-review`, `gates` and `merge-check` then require the external review,
+  counted from the accounts trusted as before, and answer as release 1.50
+  did. Their summary line on stderr says once that the project has no
+  record, that the former rule applies, and names `aimem project gates set`;
+  the JSON's `review_gates` has `source` `former` and `why` `not set`. A
+  run that asks for fewer reviews than that rule (`--required-reviews`
+  below the configured reviews, or a `--review` set without a review named
+  `external`) is refused with exit 2, and the refusal asks for the record
+  and names the command that sets it. A `--review` set without a review
+  named `local` is refused as under every set record, and its refusal
+  names the remedy (the local review named `local`) instead. Not
+  set means only aimem's exit 0 with status `not_set` and no record for the
+  checkout's own project. Every other answer stays `policy_unknown` (exit
+  7): a token without a grant, a project the hub does not know, a hub that
+  does not answer or has no review gates route, an aimem client older than
+  v0.20.0, an unreadable answer or one for another project. The
+  verify-delivery, review-gates and external-review-labels texts say the
+  same.
+- The release rule in `AGENTS.md` gives the macOS dispatch command for bash
+  and for Windows PowerShell 5.1, which drops the inner double quotes of the
+  bash form's `os` value.
 - hands: the review hook's tests no longer pass or fail by how fast the
   machine runs. The 1.51.0 release stopped on macOS at the Auto Reviews
   guard test, where an answer sent in two parts had to arrive inside a
