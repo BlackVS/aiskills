@@ -87,9 +87,22 @@ from the hub directly.
   - `gates` and `merge-check` require the local review alone. `gates`
     reports the external reviews it did not count in
     `review_gates.not_counted`.
-- **Unknown.** The record is not set, aimem is not installed, its answer
-  cannot be read, or the checkout does not match. The command stops with
-  exit 7 (`policy_unknown`) and the one line in `review_gates.detail`.
+- **Not set.** aimem answers with exit 0 that the checkout's own project
+  has no record: `status` `not_set` and `review_gates` `null` for that
+  project. A record that was set and then cleared answers the same way.
+  The rule before 1.51.0 applies: the external review is required, and it
+  counts from the accounts trusted as before (`--review-author`, else the
+  author association on GitHub). The command answers as release 1.50 did,
+  and its one summary line on stderr adds that the project has no review
+  gates record, that the former rule applies, and the command that sets it.
+  `review_gates` in the JSON has `source` and `rule` `former` and `why`
+  `not set`. No other answer is read as not set.
+- **Unknown.** aimem is not installed, it fails or does not answer (a token
+  without a grant on the project, a project the hub does not know, a hub that
+  does not answer or has no review gates route), its answer cannot be read
+  or names another project, or the checkout does not match. The command
+  stops with exit 7 (`policy_unknown`) and the one line in
+  `review_gates.detail`.
   - Nothing is read on the forge and nothing is written, `gates`
     included.
   - **On exit 7, stop and ask a person.** Never retry with
@@ -108,9 +121,9 @@ from the hub directly.
 
 - **In an aimem checkout whose record is set,** it must agree with the
   record, or the run is a usage error (exit 2).
-- **In an aimem checkout whose record is unknown,** `required` is accepted.
-  `none` is refused with exit 7: only the record says none for an aimem
-  project.
+- **In an aimem checkout whose record is not set or unknown,** `required`
+  is accepted. `none` is refused with exit 7: only the record says none for
+  an aimem project.
 - **In a directory that is no aimem checkout** (no `.aimem.json` governs
   it), both values are accepted. This is the path for a repository that is
   no aimem project. Without the option, such a directory stops with exit 7
@@ -135,10 +148,12 @@ as before in every state of it.
 
 `review_gates` is in the stop document (exit 7) of all four commands, with
 `status`, `cause` and `detail`; in `gates`' answer, with
-`external_review`, `external_reviewer`, `source` (`record` or `option`) and
-`project`; and in the refusals under none. A request or wait that went
+`external_review`, `external_reviewer`, `source` (`record`, `option` or
+`former`) and `project`; and in the refusals under none. A request or wait that went
 ahead, and `merge-check`'s document (verify-delivery's, unchanged), do not
-carry it; `merge-check`'s summary line names a policy given by the option.
+carry it, except where the record is not set: then every command's document
+carries `review_gates` with `source` `former`. `merge-check`'s summary line
+names a policy given by the option.
 
 **A stated limit.** The record's account cannot tell the external
 reviewer's comment from a comment that a session posts from the same account.

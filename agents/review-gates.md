@@ -308,10 +308,14 @@ Gitea orgs a hands site covers, and on GitHub repos hands polls):
     account the record names.
   - **none:** nobody reviews from outside. Never add the request label, and
     the local review and CI decide.
-  - **not set, or it cannot be read:** the answer is unknown. Ask the person,
-    and never read it as none.
-  forge-gates reads the record itself: it refuses the label under none and
-  stops with exit 7 when the answer is unknown (its SKILL.md says how).
+  - **not set:** the rule before 1.51.0 applies: the external review is
+    requested, and counted from the accounts trusted as before. A person sets
+    the record with `aimem project gates set`.
+  - **it cannot be read:** the answer is unknown. Ask the person, and never
+    read it as none or as not set.
+  forge-gates reads the record itself: it refuses the label under none,
+  applies the former rule when the record is not set, and stops with exit 7
+  when the answer is unknown (its SKILL.md says how).
 - To REQUEST an external review of a PR, add the **`review-this`** label;
   where the `forge-gates` skill is installed, its `request-review --head
   <full SHA>` adds it after checking every rule below, then waits for the

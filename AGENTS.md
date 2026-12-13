@@ -45,7 +45,21 @@ merged: run the Release workflow on `main` with the version (it creates the
 tag; this is how an agent releases, since it cannot push tags) or push the
 tag. Before the tag, run the CI workflow by hand on `main` with
 `os` `["macos-latest"]` and `ref` the full SHA of the commit to release (the
-release preparation's merge commit); tag only once that run is green. A red
+release preparation's merge commit); tag only once that run is green.
+From bash:
+
+```sh
+gh workflow run ci.yml --ref main -f os='["macos-latest"]' -f ref=<full SHA>
+```
+
+Windows PowerShell 5.1 drops the inner double quotes of that `os` value, and
+the run then fails as a workflow file issue with no jobs. There, escape them:
+
+```powershell
+gh workflow run ci.yml --ref main -f os='[\"macos-latest\"]' -f ref=<full SHA>
+```
+
+A red
 run gets a fix pull request and no tag is spent: the release workflow's own
 macOS jobs then only repeat a check that has passed. `.github/workflows/release.yml` (steps in `.github/release.sh`, tested by
 `tests/test_release.py`) refuses a commit that is not on `main`, a version

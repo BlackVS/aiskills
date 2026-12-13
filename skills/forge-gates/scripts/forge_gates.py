@@ -1096,6 +1096,10 @@ BINDING = ".aimem.json"
 GATES_SINCE = (0, 20, 0)  # the first aimem client that knows `aimem project gates`
 CLIENT_VERSION = re.compile(r"aimem v(\d+)\.(\d+)\.(\d+)\b")
 OLD_CLIENT = "the installed aimem {} does not know `aimem project gates`"
+# The cause of the one answer that names no record: aimem's exit 0 with status not_set for the
+# checkout's own project. Only it takes the rule before 1.51.0 (former_line); every other cause is
+# the unknown stop.
+NOT_SET = "not set"
 # A forge account name as aimem's record holds it (internal/reviewgates): letters, digits, '.', '_'
 # and '-', at most 100 characters, an optional [bot] suffix.
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:\[bot\])?")
@@ -1305,7 +1309,7 @@ def read_gates_record(env, where, project):
     if state is None:
         return None, None, "the answer is not one forge_gates can read"
     if state[0] == "not_set":
-        return None, None, "not set"
+        return None, None, NOT_SET
     return state[0], state[1], None
 
 
@@ -1340,6 +1344,14 @@ def unknown_line(project, cause, refused_none=False):
             + f"A person sets it on the hub host with `aimem project gates set --project {name} --external required "
             f"--reviewer LOGIN` (or `--external none`); for this run only, --external-review required may be passed. "
             "Stop and ask a person; never retry with none")
+
+
+def former_line(project):
+    """The one line of a command in a project whose record is not set: the rule before 1.51.0 applies."""
+    return (f"project {project} has no review gates record: the rule before 1.51.0 applies, so the external "
+            "review is required and counted from the accounts trusted as before. A person sets the record on the "
+            f"hub host with `aimem project gates set --project {project} --external required --reviewer LOGIN` "
+            "(or `--external none`)")
 
 
 def review_policy(args, env, kind, api_base, owner, repo):
@@ -1380,6 +1392,9 @@ def review_policy(args, env, kind, api_base, owner, repo):
         return {"external_review": state, "external_reviewer": reviewer, "source": "record", "project": project}, None
     if option == "required":
         return {"external_review": "required", "source": "option", "project": project, "record": cause}, None
+    if cause == NOT_SET and option is None:  # the hub's own answer that no record exists: the former rule
+        return {"external_review": "required", "source": "former", "project": project,
+                "rule": "former", "why": NOT_SET}, None
     return None, {"status": "unknown", "project": project, "cause": cause,
                   "detail": unknown_line(project, cause, refused_none=option == "none")}
 
@@ -2490,11 +2505,16 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
                 doc, code = wait_review(args, forge, kind, owner, repo, number, clock, sleep)
     except (vd.UsageError, vd.Unavailable, vd.NotFound) as e:
         doc, code = error_doc(command, e)
+    policy = getattr(args, "policy", None)
+    if policy and policy["source"] == "former" and "review_gates" not in doc:  # which rule applied, and why
+        doc["review_gates"] = dict(policy)
     vd.emit(doc, stdout, token)
     line = summary(command, doc) if command else f"forge-gates: {doc['error']['message']}"
     note = policy_note(getattr(args, "policy", None)) if command == "merge-check" else None
     if note:  # the document stays verify-delivery's; the line says where its reviews came from
         line += f"; {note}"
+    if policy and policy["source"] == "former":  # once per command: the summary line names the rule
+        line += f"; {former_line(policy['project'])}"
     if token and len(token) >= 8:
         line = line.replace(token, "***")
     stderr.write(line + "\n")
