@@ -462,6 +462,8 @@ class DiscoveryTests(unittest.TestCase):
         problems = re.search(r'function selectionProblems\(\) \{(.*?)\n    \}', source, re.S)[1]
         self.assertIn("group.map(role => roleNames[role]).join(' and ')", problems, 'identical choices are named by their roles')
         self.assertIn("marks: group.map(role => [role, 'Model'])", problems)
+        self.assertIn('for (const role of roles) if (current[role]?.model) {', problems,
+                      'roles without a model have their own reason and are never reported as the same choice')
         self.assertNotIn('innerHTML', update, 'a saved model name from the server is never parsed as markup')
         self.assertIn('<div data-blocked role="status" aria-live="polite" hidden>', source)
         # the entry for a saved model the provider no longer offers names that model for the reason line

@@ -168,8 +168,11 @@ export function activate(host) {
         }
         if (lostEffort(role)) add(role, 'Effort', `${roleNames[role]}: choose a reasoning effort; the saved one is not offered for this model.`);
       }
-      const alike = new Map();  // identical choices, by value: each group of two or more is one reason naming its roles
-      for (const role of roles) if (current[role]) {
+      // Identical choices, by value: each group of two or more is one reason naming its roles. A role without
+      // a model is left out: it has its own "choose a model" reason above, and two different saved models
+      // that both stopped being advertised would otherwise read as "the same".
+      const alike = new Map();
+      for (const role of roles) if (current[role]?.model) {
         const key = JSON.stringify(current[role]);
         alike.set(key, [...(alike.get(key) || []), role]);
       }
