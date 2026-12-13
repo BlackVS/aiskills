@@ -143,7 +143,7 @@ export function activate(host) {
     const roleNames = {primary: 'Primary reviewer', secondary: 'Secondary reading profile', fallback: 'Fallback reviewer'};
     // Why the current selection cannot be saved, one entry per reason: {role, field, text}. `field`
     // names the select to mark (Provider, Model or Effort), or is null where no single select is at
-    // fault. These are the only rules for a valid selection: validSelection() is "no reasons", so the
+    // fault; a reason that concerns several roles lists their selects in `marks` instead. These are the only rules for a valid selection: validSelection() is "no reasons", so the
     // reasons shown next to Save are exactly what keeps it disabled.
     function selectionProblems() {
       const current = currentSelection(), problems = [];
@@ -168,8 +168,13 @@ export function activate(host) {
         }
         if (lostEffort(role)) add(role, 'Effort', `${roleNames[role]}: choose a reasoning effort; the saved one is not offered for this model.`);
       }
-      const chosen = roles.map(role => current[role]).filter(Boolean).map(item => JSON.stringify(item));
-      if (new Set(chosen).size !== chosen.length) add(null, null, 'Two roles have the same provider, model and effort; each role needs its own choice.');
+      const alike = new Map();  // identical choices, by value: each group of two or more is one reason naming its roles
+      for (const role of roles) if (current[role]) {
+        const key = JSON.stringify(current[role]);
+        alike.set(key, [...(alike.get(key) || []), role]);
+      }
+      for (const group of alike.values()) if (group.length > 1) problems.push({role: null, field: null, marks: group.map(role => [role, 'Model']),
+        text: `${group.map(role => roleNames[role]).join(' and ')} have the same provider, model and effort; each role needs its own choice.`});
       if (current.secondary && current.primary && !(switchable(current.primary.provider) && switchable(current.secondary.provider)))
         add('secondary', 'Provider', 'Secondary reading profile: the primary and the secondary must both be API providers.');
       return problems;
@@ -204,7 +209,10 @@ export function activate(host) {
       // Say why, and mark the select at fault; not while loading or working, when choices are still filling in.
       const shown = busy || revision === undefined ? [] : problems;
       for (const control of form.querySelectorAll('select')) control.removeAttribute('aria-invalid');
-      for (const problem of shown) if (problem.role && problem.field) select(problem.role, problem.field).setAttribute('aria-invalid', 'true');
+      for (const problem of shown) {
+        for (const [role, field] of problem.marks || (problem.role && problem.field ? [[problem.role, problem.field]] : []))
+          select(role, field).setAttribute('aria-invalid', 'true');
+      }
       const blocked = root.querySelector('[data-blocked]');
       blocked.querySelector('ul').replaceChildren(...shown.map(problem => {
         const row = document.createElement('li');

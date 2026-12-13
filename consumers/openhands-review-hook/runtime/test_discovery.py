@@ -458,6 +458,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("setAttribute('aria-invalid', 'true')", update)
         self.assertIn("removeAttribute('aria-invalid')", update, 'a mark clears when the choice is fixed')
         self.assertIn('row.textContent = problem.text;', update)
+        self.assertIn('problem.marks ||', update, 'a reason about several roles marks each of them')
+        problems = re.search(r'function selectionProblems\(\) \{(.*?)\n    \}', source, re.S)[1]
+        self.assertIn("group.map(role => roleNames[role]).join(' and ')", problems, 'identical choices are named by their roles')
+        self.assertIn("marks: group.map(role => [role, 'Model'])", problems)
         self.assertNotIn('innerHTML', update, 'a saved model name from the server is never parsed as markup')
         self.assertIn('<div data-blocked role="status" aria-live="polite" hidden>', source)
         # the entry for a saved model the provider no longer offers names that model for the reason line

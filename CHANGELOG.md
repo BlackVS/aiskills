@@ -15,8 +15,9 @@ content fixes inside existing skills. The current version is in `VERSION`.
   the buttons names each reason with its role (for example "Fallback
   reviewer: choose a model; the saved model "fable" is no longer offered by
   this provider."), the select at fault gets a red border and
-  `aria-invalid`, blocking warnings are shown in red with a marker and
-  advisories in amber, in light and dark themes. Which selections can be
+  `aria-invalid` (identical choices name every role concerned and mark
+  each one), blocking warnings, forge outages and account login problems
+  are shown in red and advisories in amber, in light and dark themes. Which selections can be
   saved is unchanged: the reasons are the rules Save already applied, now
   read out. Before, a saved model the adapter stopped offering left Save
   disabled with only an option text in a closed list to say why.
