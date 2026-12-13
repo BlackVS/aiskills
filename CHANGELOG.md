@@ -11,20 +11,25 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [1.51.1] - 2026-12-13
 
-**Before upgrading:** bring the aimem clients to v0.20.0 or later. Setting
-each aimem project's review gates record is no longer needed before a host
-takes this release: a project without a record keeps the rule before 1.51.0.
+**Before upgrading:** bring the aimem clients to v0.20.0 or later. Unlike
+1.51.0, this release does not need each aimem project's review gates record
+set before a host takes it: a project without a record keeps the rule before
+1.51.0.
 A project whose commands pass `--required-reviews` below the configured
 reviews, or a `--review` set without a review named `external`, is refused
 with exit 2 until its record is set on the hub
 (`aimem project gates set --project P --external none`, or `--external
 required --reviewer LOGIN`). A `--review` set without a review named
 `local` is refused with exit 2 whether the record is set or not: name the
-local review `local` in `--review`.
+local review `local` in `--review`. A host coming from 1.50.x also takes
+1.51.0's changes, so read its notes too: outside an aimem project the review
+commands stop with exit 7 unless `--external-review required` is given,
+which keeps both reviews, and `gates` answers exit 6 (`scope_decision`) for a
+review that asks for a scope decision and no code.
 
 A host can take this release before every aimem project has its review gates
 record: a project without one keeps the rule before 1.51.0 instead of
-stopping forge-gates with exit 7 (#184). The hands review hook's tests no
+stopping forge-gates with exit 7, as 1.51.0 did (#184). The hands review hook's tests no
 longer depend on the machine's speed (#182), and the Auto Reviews page says
 why Save is unavailable (#183). Fixes and one page's messages, so this is a
 patch release.
@@ -35,7 +40,8 @@ review-gates block are this release's (`./install.sh --user --agents-md`, or
 `--agents-md <repo>`).
 
 **After the release, on a site of the external reviewer:** follow the 1.51.1
-row of `consumers/openhands-review-hook/UPDATING.md`.
+row of `consumers/openhands-review-hook/UPDATING.md`, and, on a site coming
+from 1.50.x, the 1.51.0 row first: its prompt is re-rendered and installed.
 
 ### Changed
 
@@ -53,7 +59,7 @@ row of `consumers/openhands-review-hook/UPDATING.md`.
 ### Fixed
 
 - forge-gates: an aimem project whose review gates record is not set keeps
-  the rule before 1.51.0 instead of stopping with exit 7, so a host can take
+  the rule before 1.51.0 instead of stopping with exit 7 as in 1.51.0, so a host can take
   the release before every project has its record. `request-review`,
   `wait-review`, `gates` and `merge-check` then require the external review,
   counted from the accounts trusted as before, and answer as release 1.50
