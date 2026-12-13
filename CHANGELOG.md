@@ -9,6 +9,8 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+## [1.51.1] - 2026-12-13
+
 **Before upgrading:** bring the aimem clients to v0.20.0 or later. Setting
 each aimem project's review gates record is no longer needed before a host
 takes this release: a project without a record keeps the rule before 1.51.0.
@@ -19,6 +21,21 @@ with exit 2 until its record is set on the hub
 required --reviewer LOGIN`). A `--review` set without a review named
 `local` is refused with exit 2 whether the record is set or not: name the
 local review `local` in `--review`.
+
+A host can take this release before every aimem project has its review gates
+record: a project without one keeps the rule before 1.51.0 instead of
+stopping forge-gates with exit 7 (#184). The hands review hook's tests no
+longer depend on the machine's speed (#182), and the Auto Reviews page says
+why Save is unavailable (#183). Fixes and one page's messages, so this is a
+patch release.
+
+**After the release, on a machine with the skill set installed:** run the
+installer again with the options of the first install, so the skills and the
+review-gates block are this release's (`./install.sh --user --agents-md`, or
+`--agents-md <repo>`).
+
+**After the release, on a site of the external reviewer:** follow the 1.51.1
+row of `consumers/openhands-review-hook/UPDATING.md`.
 
 ### Changed
 
