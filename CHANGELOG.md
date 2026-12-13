@@ -12,6 +12,11 @@ content fixes inside existing skills. The current version is in `VERSION`.
 **Before upgrading:** bring the aimem clients to v0.20.0 or later. Setting
 each aimem project's review gates record is no longer needed before a host
 takes this release: a project without a record keeps the rule before 1.51.0.
+A project whose commands pass `--required-reviews` below the configured
+reviews, or a `--review` set without a review named `external`, is refused
+with exit 2 until its record is set on the hub
+(`aimem project gates set --project P --external none`, or `--external
+required --reviewer LOGIN`).
 
 ### Changed
 
@@ -35,7 +40,11 @@ takes this release: a project without a record keeps the rule before 1.51.0.
   counted from the accounts trusted as before, and answer as release 1.50
   did. Their summary line on stderr says once that the project has no
   record, that the former rule applies, and names `aimem project gates set`;
-  the JSON's `review_gates` has `source` `former` and `why` `not set`. Not
+  the JSON's `review_gates` has `source` `former` and `why` `not set`. A
+  run that asks for fewer reviews than that rule (`--required-reviews`
+  below the configured reviews, or a `--review` set without a review named
+  `external`) is refused with exit 2, and the refusal asks for the record
+  and names the command that sets it. Not
   set means only aimem's exit 0 with status `not_set` and no record for the
   checkout's own project. Every other answer stays `policy_unknown` (exit
   7): a token without a grant, a project the hub does not know, a hub that

@@ -1346,12 +1346,24 @@ def unknown_line(project, cause, refused_none=False):
             "Stop and ask a person; never retry with none")
 
 
+def set_record(project):
+    """The command a person runs on the hub host to set PROJECT's record."""
+    return (f"`aimem project gates set --project {project} --external required --reviewer LOGIN` "
+            "(or `--external none`)")
+
+
 def former_line(project):
     """The one line of a command in a project whose record is not set: the rule before 1.51.0 applies."""
     return (f"project {project} has no review gates record: the rule before 1.51.0 applies, so the external "
             "review is required and counted from the accounts trusted as before. A person sets the record on the "
-            f"hub host with `aimem project gates set --project {project} --external required --reviewer LOGIN` "
-            "(or `--external none`)")
+            f"hub host with {set_record(project)}")
+
+
+def former_refusal(project, error):
+    """The usage error of a run that asks the former rule for fewer reviews than it requires."""
+    return (f"{error}. Project {project} has no review gates record, and without one no fewer reviews than the "
+            "rule before 1.51.0 (the local and the external review) can be asked for. A person sets the record on "
+            f"the hub host with {set_record(project)}")
 
 
 def review_policy(args, env, kind, api_base, owner, repo):
@@ -2482,7 +2494,13 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
             if unknown:  # every command stops here, before any forge read
                 doc, code = policy_stop(command, args, kind, owner, repo, number, unknown), EXIT_POLICY_UNKNOWN
             else:
-                vd.apply_external_review(args, args.policy["external_review"], args.policy.get("external_reviewer"))
+                try:
+                    vd.apply_external_review(args, args.policy["external_review"], args.policy.get("external_reviewer"))
+                except vd.UsageError as e:
+                    if args.policy["source"] != "former":
+                        raise
+                    args.former_refused = True  # the refusal names the record and its command itself
+                    raise vd.UsageError(former_refusal(args.policy["project"], e)) from None
                 if args.policy["external_review"] == "none" and command in ("wait-review", "request-review"):
                     doc = policy_none_refusal(command, args, kind, owner, repo, number, args.policy)
                     code = EXIT_NOT_READY
@@ -2513,7 +2531,7 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
     note = policy_note(getattr(args, "policy", None)) if command == "merge-check" else None
     if note:  # the document stays verify-delivery's; the line says where its reviews came from
         line += f"; {note}"
-    if policy and policy["source"] == "former":  # once per command: the summary line names the rule
+    if policy and policy["source"] == "former" and not getattr(args, "former_refused", False):  # once per command
         line += f"; {former_line(policy['project'])}"
     if token and len(token) >= 8:
         line = line.replace(token, "***")

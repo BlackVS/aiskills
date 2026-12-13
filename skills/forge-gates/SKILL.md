@@ -96,7 +96,11 @@ from the hub directly.
   and its one summary line on stderr adds that the project has no review
   gates record, that the former rule applies, and the command that sets it.
   `review_gates` in the JSON has `source` and `rule` `former` and `why`
-  `not set`. No other answer is read as not set.
+  `not set`. A run that asks for fewer reviews than that rule
+  (`--required-reviews` below the configured reviews, or a `--review` set
+  without a review named `external`) is a usage error (exit 2) whose
+  message says that the project has no record and names the command that
+  sets it. No other answer is read as not set.
 - **Unknown.** aimem is not installed, it fails or does not answer (a token
   without a grant on the project, a project the hub does not know, a hub that
   does not answer or has no review gates route), its answer cannot be read

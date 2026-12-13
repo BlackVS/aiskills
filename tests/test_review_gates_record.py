@@ -692,6 +692,29 @@ class GatesRecord(Record, tfg.Gates, unittest.TestCase):
         code, doc = self.gates("--external-review", "none")
         self.assertEqual((code, doc["review_gates"]["detail"]), (7, bound("not set", refused=True)))
 
+    def test_fewer_reviews_than_the_former_rule_asks_for_the_record(self):
+        """Not set: asking for fewer reviews than the former rule is refused, and the refusal asks for the
+        record and names the command that sets it, on the line and in the document, once."""
+        ask = (". Project widgets has no review gates record, and without one no fewer reviews than the rule "
+               "before 1.51.0 (the local and the external review) can be asked for. A person sets the record on "
+               "the hub host with `aimem project gates set --project widgets --external required --reviewer "
+               "LOGIN` (or `--external none`)")
+        cases = {
+            ("--required-reviews", "1"):
+                "the external review is required: --required-reviews 1 would read fewer than the 2 configured reviews",
+            ("--review", r"local=(?m)^\[oh-code-review high\] reviewed at head (?P<sha>[0-9a-f]{7,40})"):
+                "the external review is required, and --review configures no review named external",
+        }
+        for extra, message in cases.items():
+            with self.subTest(extra=extra):
+                self.fake.requests.clear()
+                code, doc = self.gates(*extra)
+                self.assertEqual((code, doc["error"]["kind"], doc["error"]["message"]), (2, "usage", message + ask))
+                self.assertEqual(self.fake.requests, [], "nothing is read on the forge")
+                line = self.output.splitlines()[-1]
+                self.assertTrue(line.endswith(message + ask), line)
+                self.assertEqual(self.output.count("aimem project gates set"), 2, "once on the line, once in the document")
+
 
 class GiteaRecord(Record, tfg.Gates, unittest.TestCase):
     """On Gitea the recorded account is the external review's allowlist: no --review-author external
