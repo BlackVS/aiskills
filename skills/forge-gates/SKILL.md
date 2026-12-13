@@ -100,7 +100,11 @@ from the hub directly.
   (`--required-reviews` below the configured reviews, or a `--review` set
   without a review named `external`) is a usage error (exit 2) whose
   message says that the project has no record and names the command that
-  sets it. No other answer is read as not set.
+  sets it. A `--review` set without a review named `local` is a usage
+  error under every policy; here its message names the remedy, the local
+  review named `local`, and no record command, since no record makes it
+  pass. Only a `review_gates` member present and `null` is read as no
+  record. No other answer is read as not set.
 - **Unknown.** aimem is not installed, it fails or does not answer (a token
   without a grant on the project, a project the hub does not know, a hub that
   does not answer or has no review gates route), its answer cannot be read

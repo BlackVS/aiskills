@@ -16,7 +16,9 @@ A project whose commands pass `--required-reviews` below the configured
 reviews, or a `--review` set without a review named `external`, is refused
 with exit 2 until its record is set on the hub
 (`aimem project gates set --project P --external none`, or `--external
-required --reviewer LOGIN`).
+required --reviewer LOGIN`). A `--review` set without a review named
+`local` is refused with exit 2 whether the record is set or not: name the
+local review `local` in `--review`.
 
 ### Changed
 
@@ -44,7 +46,9 @@ required --reviewer LOGIN`).
   run that asks for fewer reviews than that rule (`--required-reviews`
   below the configured reviews, or a `--review` set without a review named
   `external`) is refused with exit 2, and the refusal asks for the record
-  and names the command that sets it. Not
+  and names the command that sets it. A `--review` set without a review
+  named `local` is refused as under every set record, and its refusal
+  names the remedy (the local review named `local`) instead. Not
   set means only aimem's exit 0 with status `not_set` and no record for the
   checkout's own project. Every other answer stays `policy_unknown` (exit
   7): a token without a grant, a project the hub does not know, a hub that

@@ -292,6 +292,12 @@ class RequestRecord(Record, tfg.Gates, unittest.TestCase):
         code, doc = self.request()
         self.assert_stopped(code, doc, bound("the answer is not one forge_gates can read"))
 
+    def test_a_not_set_answer_without_review_gates_stops(self):
+        """Only a review_gates member present and null is aimem's "no record"; an omitted one is no answer."""
+        self.record(answer(raw=json.dumps({"project": PROJECT, "status": "not_set"}).encode()))
+        code, doc = self.request()
+        self.assert_stopped(code, doc, bound("the answer is not one forge_gates can read"))
+
     def test_unreadable_answers_stop(self):
         cases = {
             "an error": (answer(code=1, stderr=b'aimem: hub "x" is unreachable\n'),
@@ -691,6 +697,26 @@ class GatesRecord(Record, tfg.Gates, unittest.TestCase):
     def test_option_none_over_an_unknown_record_stops(self):
         code, doc = self.gates("--external-review", "none")
         self.assertEqual((code, doc["review_gates"]["detail"]), (7, bound("not set", refused=True)))
+
+    def test_a_set_without_local_names_its_remedy_not_the_record(self):
+        """Not set: a --review set without a review named local is refused as under every set record, and
+        the refusal names its remedy; no record would make it pass, so no gates command is named."""
+        extra = ["--review", r"internal=(?m)^\[oh-code-review high\] reviewed at head (?P<sha>[0-9a-f]{7,40})",
+                 "--review", r"external=(?m)^\[example-bot review\] reviewed at head (?P<sha>[0-9a-f]{7,40})"]
+        message = ("a review policy requires the local review: --review configures no review named local: "
+                   "name the local review `local` in --review")
+        code, doc = self.gates(*extra)
+        self.assertEqual((code, doc["error"]["kind"], doc["error"]["message"]), (2, "usage", message))
+        self.assertEqual(self.fake.requests, [], "nothing is read on the forge")
+        self.assertEqual(self.output.splitlines()[-1], f"gates: usage error: {message}")
+        self.assertNotIn("aimem project gates set", self.output)
+
+    def test_a_not_set_answer_without_review_gates_stops_before_any_forge_read(self):
+        self.record(answer(raw=json.dumps({"project": PROJECT, "status": "not_set"}).encode()))
+        code, doc = self.gates()
+        self.assertEqual((code, doc["status"], doc["review_gates"]["detail"]),
+                         (7, "policy_unknown", bound("the answer is not one forge_gates can read")))
+        self.assertEqual(self.fake.requests, [], "nothing is read on the forge")
 
     def test_fewer_reviews_than_the_former_rule_asks_for_the_record(self):
         """Not set: asking for fewer reviews than the former rule is refused, and the refusal asks for the

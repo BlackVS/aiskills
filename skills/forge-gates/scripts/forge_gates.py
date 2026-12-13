@@ -1274,7 +1274,7 @@ def record_state(raw, project):
         return None
     gates = doc.get("review_gates")
     if doc.get("status") == "not_set":
-        return ("not_set", None) if gates is None else None
+        return ("not_set", None) if "review_gates" in doc and gates is None else None
     if doc.get("status") != "set" or not isinstance(gates, dict):
         return None
     value, reviewer = gates.get("external_review"), gates.get("external_reviewer")
@@ -2499,7 +2499,10 @@ def main(argv=None, env=None, stdout=None, stderr=None, opener=None, sleep=time.
                 except vd.UsageError as e:
                     if args.policy["source"] != "former":
                         raise
-                    args.former_refused = True  # the refusal names the record and its command itself
+                    args.former_refused = True  # the refusal names its own remedy, once
+                    compiled, named = args.configured[:2]
+                    if named and "local" not in {name for name, _ in compiled}:  # a record would not make this set pass
+                        raise vd.UsageError(f"{e}: name the local review `local` in --review") from None
                     raise vd.UsageError(former_refusal(args.policy["project"], e)) from None
                 if args.policy["external_review"] == "none" and command in ("wait-review", "request-review"):
                     doc = policy_none_refusal(command, args, kind, owner, repo, number, args.policy)
