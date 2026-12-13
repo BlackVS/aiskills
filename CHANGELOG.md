@@ -22,10 +22,14 @@ with exit 2 until its record is set on the hub
 required --reviewer LOGIN`). A `--review` set without a review named
 `local` is refused with exit 2 whether the record is set or not: name the
 local review `local` in `--review`. A host coming from 1.50.x also takes
-1.51.0's changes, so read its notes too: outside an aimem project the review
-commands stop with exit 7 unless `--external-review required` is given,
-which keeps both reviews, and `gates` answers exit 6 (`scope_decision`) for a
-review that asks for a scope decision and no code.
+1.51.0's changes, so read its notes too. Outside an aimem project a review
+command given no `--external-review` stops with exit 7;
+`--external-review required` keeps both reviews; with
+`--external-review none`, `request-review` refuses with exit 3 and adds no
+label, and `merge-check` decides on the local review and CI. `gates` answers
+exit 6 (`scope_decision`) when a review asks only for a scope decision and no
+check has failed (a draft or pending CI does not change it); a failing check
+answers not ready (exit 3) first.
 
 A host can take this release before every aimem project has its review gates
 record: a project without one keeps the rule before 1.51.0 instead of
