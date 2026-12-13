@@ -159,8 +159,9 @@ as before in every state of it.
 `external_review`, `external_reviewer`, `source` (`record`, `option` or
 `former`) and `project`; and in the refusals under none. A request or wait that went
 ahead, and `merge-check`'s document (verify-delivery's, unchanged), do not
-carry it, except where the record is not set: then every command's document
-carries `review_gates` with `source` `former`. `merge-check`'s summary line
+carry it, except where the record is not set and no `--external-review` is
+given: then every command's document carries `review_gates` with `source`
+`former`. `merge-check`'s summary line
 names a policy given by the option.
 
 **A stated limit.** The record's account cannot tell the external
