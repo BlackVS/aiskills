@@ -428,11 +428,13 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_the_app_shows_a_pin_warning_without_blocking_save(self):
         # The repository has no DOM harness for the app, so this holds its source to the contract:
-        # Save is gated by validSelection(), which reads the blocking `data-warning` lines only; the
-        # pin warning goes to the role's own `data-advisory` line and never into a `data-warning`.
+        # Save is gated by validSelection(), which is "selectionProblems() finds nothing"; that reads the
+        # blocking `data-warning` lines only; the pin warning goes to the role's own `data-advisory`
+        # line and never into a `data-warning`.
         import re
         source = (Path(__file__).resolve().parent.parent / 'auto-reviews' / 'extension.js').read_text(encoding='utf-8')
-        valid = re.search(r'function validSelection\(\) \{(.*?)\n    \}', source, re.S)[1]
+        self.assertIn('const validSelection = () => selectionProblems().length === 0;', source)
+        valid = re.search(r'function selectionProblems\(\) \{(.*?)\n    \}', source, re.S)[1]
         self.assertIn('data-warning', valid)
         self.assertNotIn('advisory', valid)
         for role in ('primary', 'secondary', 'fallback'):
@@ -444,6 +446,30 @@ class DiscoveryTests(unittest.TestCase):
         # every place that clears a role's blocking line on a new choice or a save clears its advisory too
         self.assertEqual(source.count('[data-advisory="${role}"]`).textContent = \'\''), 3)
         self.assertIn('[data-advisory="secondary"]\').textContent = \'\'', source)
+
+    def test_the_app_says_why_save_is_unavailable(self):
+        # Without a DOM harness, the source holds the contract: Save is disabled by exactly the
+        # reasons the page lists, each reason is written as text, and the select at fault is marked.
+        import re
+        source = (Path(__file__).resolve().parent.parent / 'auto-reviews' / 'extension.js').read_text(encoding='utf-8')
+        update = re.search(r'function updateSave\(\) \{(.*?)\n    \}', source, re.S)[1]
+        self.assertIn('problems = selectionProblems(), valid = problems.length === 0', update)
+        self.assertIn('save.disabled = busy || revision === undefined || !changed || !valid;', update)
+        self.assertIn("setAttribute('aria-invalid', 'true')", update)
+        self.assertIn("removeAttribute('aria-invalid')", update, 'a mark clears when the choice is fixed')
+        self.assertIn('row.textContent = problem.text;', update)
+        self.assertIn('problem.marks ||', update, 'a reason about several roles marks each of them')
+        problems = re.search(r'function selectionProblems\(\) \{(.*?)\n    \}', source, re.S)[1]
+        self.assertIn("group.map(role => roleNames[role]).join(' and ')", problems, 'identical choices are named by their roles')
+        self.assertIn("marks: group.map(role => [role, 'Model'])", problems)
+        self.assertIn('for (const role of roles) if (current[role]?.model) {', problems,
+                      'roles without a model have their own reason and are never reported as the same choice')
+        self.assertNotIn('innerHTML', update, 'a saved model name from the server is never parsed as markup')
+        self.assertIn('<div data-blocked role="status" aria-live="polite" hidden>', source)
+        # the entry for a saved model the provider no longer offers names that model for the reason line
+        self.assertIn('lost.dataset.unadvertised = current;', source)
+        self.assertIn('.auto-reviews select[aria-invalid=true] {border:2px solid var(--auto-reviews-error) !important;', source,
+                      'the inline border of every select would hide the mark without !important')
 
     def test_inventory_rows_say_which_are_editable_and_carry_the_connection_id(self):
         from types import SimpleNamespace

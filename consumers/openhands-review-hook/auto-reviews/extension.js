@@ -54,6 +54,15 @@ export function activate(host) {
       .auto-reviews button:disabled,.auto-reviews select:disabled {opacity:.55;cursor:default}
       .auto-reviews button.needs-save:not(:disabled) {background:Highlight;color:HighlightText;border-color:Highlight}
       .auto-reviews [data-unsaved] {font-size:14px;font-weight:600;margin-left:4px}
+      .auto-reviews {--auto-reviews-error:#c5221f;--auto-reviews-caution:#8a5a00}
+      @supports (color:light-dark(red,red)) {.auto-reviews {--auto-reviews-error:light-dark(#c5221f,#f28b82);--auto-reviews-caution:light-dark(#8a5a00,#fdd663)}}
+      .auto-reviews [data-warning]:not(:empty),.auto-reviews [data-blocked] {color:var(--auto-reviews-error);border-left:4px solid var(--auto-reviews-error);background:color-mix(in srgb,var(--auto-reviews-error) 10%,transparent);padding:6px 10px;border-radius:4px;font-weight:600}
+      .auto-reviews [data-warning]:not(:empty)::before {content:"⚠︎  "}
+      .auto-reviews [data-advisory]:not(:empty) {color:var(--auto-reviews-caution);border-left:4px solid var(--auto-reviews-caution);background:color-mix(in srgb,var(--auto-reviews-caution) 10%,transparent);padding:6px 10px;border-radius:4px}
+      .auto-reviews [data-blocked] p {margin:0}
+      .auto-reviews [data-blocked] ul {list-style:disc inside;margin:4px 0 0}
+      .auto-reviews select[aria-invalid=true] {border:2px solid var(--auto-reviews-error) !important;box-shadow:0 0 0 2px color-mix(in srgb,var(--auto-reviews-error) 25%,transparent)}
+      .auto-reviews [data-forges]>li[data-problem],.auto-reviews [data-login][data-problem] {color:var(--auto-reviews-error)}
       .auto-reviews :is(button,select,input,summary):focus-visible {outline:2px solid Highlight;outline-offset:3px}
       .auto-reviews ul {list-style:none;padding:0;margin:0 0 16px}
       .auto-reviews [data-providers]>li {padding:10px 12px;border:1px solid GrayText;border-radius:7px;margin:8px 0}
@@ -82,7 +91,8 @@ export function activate(host) {
       <fieldset><legend>Fallback reviewer</legend><label>Provider <select name="fallbackProvider"></select></label><label>Model <select name="fallbackModel"></select></label><label>Reasoning effort <select name="fallbackEffort"></select></label><p data-warning="fallback" role="alert"></p><p data-advisory="fallback" role="status"></p></fieldset>
       <p>On a confirmed quota or rate-limit error, retry once with the fallback, then stop.</p>
       <p>Settings apply to new reviews. An explicit reviewer label on a PR overrides the primary; fallback applies only when that reviewer is the configured primary. Canvas's conversation model is independent.</p>
-      <button type="submit">Save settings</button> <button type="button" data-revert title="Discard unsaved edits and restore your last loaded or saved selections">Revert changes</button> <button type="button" data-reload title="Fetch saved settings and available models from the server; discards unsaved edits">Reload</button><span data-unsaved aria-live="polite"></span></form>
+      <button type="submit">Save settings</button> <button type="button" data-revert title="Discard unsaved edits and restore your last loaded or saved selections">Revert changes</button> <button type="button" data-reload title="Fetch saved settings and available models from the server; discards unsaved edits">Reload</button><span data-unsaved aria-live="polite"></span>
+      <div data-blocked role="status" aria-live="polite" hidden><p>Save is unavailable until:</p><ul></ul></div></form>
       <h2>Providers</h2><ul data-providers></ul>
       <details data-provider-editor><summary>Add API provider</summary><form data-provider>
       <label>Name <input name="display_name" required maxlength="128" placeholder="My provider"></label>
@@ -130,16 +140,49 @@ export function activate(host) {
       const choice = role => select(role, 'Provider').value ? {provider: select(role, 'Provider').value, model: select(role, 'Model').value, effort: select(role, 'Effort').value || null} : null;
       return {primary: choice('primary'), secondary: choice('secondary'), fallback: choice('fallback')};
     }
-    function validSelection() {
-      const {primary, secondary, fallback} = currentSelection();
-      const chosen = [primary, secondary, fallback].filter(Boolean).map(item => JSON.stringify(item));
-      const known = item => !item || !!providerOf(item.provider);  // an 'unavailable' sentinel never saves
-      const flagged = [...roles, 'settings'].some(slot => root.querySelector(`[data-warning="${slot}"]`)?.textContent);
-      return !flagged && known(primary) && known(secondary) && known(fallback)
-        && !!primary?.model && (!secondary || !!secondary.model) && (!fallback || !!fallback.model)
-        && new Set(chosen).size === chosen.length && !roles.some(lostEffort)
-        && (!secondary || (switchable(primary.provider) && switchable(secondary.provider)));
+    const roleNames = {primary: 'Primary reviewer', secondary: 'Secondary reading profile', fallback: 'Fallback reviewer'};
+    // Why the current selection cannot be saved, one entry per reason: {role, field, text}. `field`
+    // names the select to mark (Provider, Model or Effort), or is null where no single select is at
+    // fault; a reason that concerns several roles lists their selects in `marks` instead. These are the only rules for a valid selection: validSelection() is "no reasons", so the
+    // reasons shown next to Save are exactly what keeps it disabled.
+    function selectionProblems() {
+      const current = currentSelection(), problems = [];
+      const add = (role, field, text) => problems.push({role, field, text});
+      for (const slot of [...roles, 'settings']) {  // a blocking warning (role="alert") stands until a person acts on it
+        if (!root.querySelector(`[data-warning="${slot}"]`)?.textContent) continue;
+        add(slot === 'settings' ? null : slot, null, slot === 'settings' ? 'The saved settings need attention; see the warning above the reviewers.'
+          : `${roleNames[slot]}: see the warning under it.`);
+      }
+      if (!current.primary) add('primary', 'Provider', 'Primary reviewer: choose a provider.');
+      for (const role of roles) {
+        const item = current[role];
+        if (!item) continue;
+        if (!providerOf(item.provider)) {  // an 'unavailable' sentinel never saves
+          add(role, 'Provider', `${roleNames[role]}: choose a provider; the saved one is not available.`);
+          continue;
+        }
+        if (!item.model) {
+          const unadvertised = select(role, 'Model').selectedOptions[0]?.dataset.unadvertised;
+          add(role, 'Model', unadvertised ? `${roleNames[role]}: choose a model; the saved model "${unadvertised}" is no longer offered by this provider.`
+            : `${roleNames[role]}: choose a model.`);
+        }
+        if (lostEffort(role)) add(role, 'Effort', `${roleNames[role]}: choose a reasoning effort; the saved one is not offered for this model.`);
+      }
+      // Identical choices, by value: each group of two or more is one reason naming its roles. A role without
+      // a model is left out: it has its own "choose a model" reason above, and two different saved models
+      // that both stopped being advertised would otherwise read as "the same".
+      const alike = new Map();
+      for (const role of roles) if (current[role]?.model) {
+        const key = JSON.stringify(current[role]);
+        alike.set(key, [...(alike.get(key) || []), role]);
+      }
+      for (const group of alike.values()) if (group.length > 1) problems.push({role: null, field: null, marks: group.map(role => [role, 'Model']),
+        text: `${group.map(role => roleNames[role]).join(' and ')} have the same provider, model and effort; each role needs its own choice.`});
+      if (current.secondary && current.primary && !(switchable(current.primary.provider) && switchable(current.secondary.provider)))
+        add('secondary', 'Provider', 'Secondary reading profile: the primary and the secondary must both be API providers.');
+      return problems;
     }
+    const validSelection = () => selectionProblems().length === 0;
     function syncSecondary() {
       const primary = select('primary', 'Provider').value, unknown = !!primary && !providerOf(primary);
       const allowed = switchable(primary) || unknown;  // an unavailable primary keeps the saved secondary until a person decides
@@ -163,9 +206,23 @@ export function activate(host) {
       }));
     }
     function updateSave() {
-      const changed = hasChanges(), valid = validSelection();
+      const changed = hasChanges(), problems = selectionProblems(), valid = problems.length === 0;
       const save = form.querySelector('[type="submit"]');
       save.disabled = busy || revision === undefined || !changed || !valid;
+      // Say why, and mark the select at fault; not while loading or working, when choices are still filling in.
+      const shown = busy || revision === undefined ? [] : problems;
+      for (const control of form.querySelectorAll('select')) control.removeAttribute('aria-invalid');
+      for (const problem of shown) {
+        for (const [role, field] of problem.marks || (problem.role && problem.field ? [[problem.role, problem.field]] : []))
+          select(role, field).setAttribute('aria-invalid', 'true');
+      }
+      const blocked = root.querySelector('[data-blocked]');
+      blocked.querySelector('ul').replaceChildren(...shown.map(problem => {
+        const row = document.createElement('li');
+        row.textContent = problem.text;  // text only: a saved model's name comes from the server
+        return row;
+      }));
+      blocked.hidden = !shown.length;
       save.classList.toggle('needs-save', changed);
       root.querySelector('[data-revert]').disabled = busy || !changed;
       root.querySelector('[data-unsaved]').textContent = changed ? 'Unsaved changes' : '';
@@ -231,7 +288,10 @@ export function activate(host) {
         model.add(option);
       }
       if (current && data.models.some(m => m.id === current)) model.value = current;
-      else if (current) { model.add(new Option(current + " (not advertised; choose a model)", "", true, true)); }
+      else if (current) {  // kept visible, never replaced silently: a person chooses the new model
+        const lost = new Option(current + " (not advertised; choose a model)", "", true, true);
+        lost.dataset.unadvertised = current; model.add(lost);
+      }
       if (!data.models.length) throw new Error("This provider returned no models.");
       efforts(role, effort, true);  // now for the chosen model
     }
