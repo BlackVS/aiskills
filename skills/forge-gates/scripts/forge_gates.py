@@ -1975,7 +1975,9 @@ RECORD_VERDICT = {"clean": VERDICTS[0], "blocker": VERDICTS[1]}  # what the writ
 # Line 1 of a pre-push review: verify-delivery's local forms at every level, and nothing glued to the SHA.
 RECORD_HEADER = re.compile(r"\[oh-code-review(?: \((?P<a>low|medium|high|max|ultra)\) review| (?P<b>low|medium|high|max|ultra)"
                            r"| review)\] reviewed at head (?P<sha>[0-9a-fA-F]{7,})(?:\s.*)?")
-ANY_HEADER = re.compile(r"[ \t]*\[[^\]]*\][ \t]+reviewed at head\b")  # any reviewer's, in any spelling
+# A header of any reviewer, behind any mark-up (bold, a heading, a bullet). Behind a letter, a digit, ">" or a
+# backtick it is a sentence, a quoted line or inline code: no review of its own.
+ANY_HEADER = re.compile(r"(?:[^\w>`\[]|_)*\[[^\]]*\][ \t]+reviewed at head\b")
 VERDICT_ALONE = re.compile(VERDICT_LINE.pattern + "$")
 HOOK_MARKER = "# aiskills pre-push review gate: written by forge_gates.py install-hook"
 
@@ -2067,8 +2069,8 @@ def record_review(args, run):
         raise vd.UsageError("record-review needs the written review of the commit: --review-file FILE "
                             "(write the review's result to a file first, then run record-review alone)")
     head = full_sha(run, args.head, args.repo)
-    text = read_text(args.review_file, "review file")
-    text = text[1:] if text.startswith("\ufeff") else text  # a Windows shell writes a byte order mark
+    # A Windows shell writes a byte order mark before the text; files joined into one carry it further down.
+    text = read_text(args.review_file, "review file").replace("\ufeff", "")
     problems = written_review_problems(text, head, args.level, args.verdict) if text.strip() else ["the file is empty"]
     if problems:
         raise Refused(f"the review file is not the written review of {head[:12]}, so nothing is recorded: " + "; ".join(problems))

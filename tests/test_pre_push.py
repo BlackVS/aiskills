@@ -252,6 +252,8 @@ class WrittenReview(Repo):
         code, doc, _ = self.call(text, level, verdict, head)
         self.assertEqual((code, doc["outcome"]), (0, "recorded"), doc)
         record = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(doc["record"], record)
+        self.assertEqual(pathlib.Path(doc["path"]).resolve(), self.path.resolve())
         self.assertEqual(sorted(record), ["head", "level", "time", "tool", "verdict"])  # the shape of 1.51
         self.assertEqual((record["head"], record["level"], record["verdict"]), (self.head, level, verdict))
 
@@ -330,8 +332,24 @@ class WrittenReview(Repo):
         self.refused(self.text() + f"[oh-code-review (high) review] reviewed at head {self.base}\n", second)
         self.refused(bare + written_review(self.base), second)  # the one verdict is the other commit's
         self.refused(bare + written_review(self.base).replace("oh-code-review (medium)", "hands-bot"), second)
-        # A header that is quoted, or stands in a fenced block, is no second review.
-        self.recorded(self.text() + f"> {self.header}\n\n```\n{self.header}\n```\n")
+
+    # What the first review of two joined files leaves: its header and no verdict of its own.
+    def joined(self, line):
+        return f"{self.header}\n\nBLOCKERS\n- None\n\n{line}\n\nVERDICT\n{CLEAN}\n"
+
+    def test_a16_a_second_header_behind_markup(self):
+        other = f"[oh-code-review (medium) review] reviewed at head {self.base}"
+        for line in (other, f"  {other}", f"\t{other}", f"**{other}**", f"__{other}__", f"## {other}", f"- {other}", f"* {other}",
+                     f"\u200b{other}"):
+            with self.subTest(line=line[:6]):
+                self.refused(self.joined(line), "header: the file holds a second review header")
+
+    def test_a16_what_is_no_second_header(self):
+        other = f"[oh-code-review (medium) review] reviewed at head {self.base}"
+        for line in (f"> {other}", f"`{other}`", f"- `{other}`", f"```\n{other}\n```", f"The review {other} came first.",
+                     f"1. {other}"):
+            with self.subTest(line=line[:6]):
+                self.recorded(self.joined(line))
 
     def test_a17_the_only_verdict_stands_in_a_fenced_block(self):
         bare = f"{self.header}\n\nBLOCKERS\n- None\n\n"
@@ -384,8 +402,20 @@ class WrittenReview(Repo):
         for tail in ("a", "0" * 24, "-x", ".", "/x", "g"):
             self.refused(self.text(self.header + tail), "header: line 1 is not the header")
 
-    def test_c7_a_byte_order_mark(self):
+    def test_c7_a_byte_order_mark_before_the_header(self):
         self.recorded("\ufeff" + self.text())
+
+    def test_c7_a_byte_order_mark_before_a_later_header(self):
+        bare = f"{self.header}\n\nBLOCKERS\n- None\n\n"  # joined with another commit's whole review
+        self.refused(bare + "\ufeff" + written_review(self.base), "header: the file holds a second review header")
+
+    def test_c7_a_byte_order_mark_before_a_verdict_line(self):
+        self.refused(self.text() + f"\n\ufeffVERDICT\n{CLEAN}\n", "verdict: more than one VERDICT line")
+        self.recorded(self.text().replace("VERDICT", "\ufeffVERDICT"))
+
+    def test_c7_a_byte_order_mark_before_the_verdict(self):
+        self.refused(self.text(verdict="\ufeff" + BLOCKER), f"verdict: the review says {BLOCKER}, --verdict says clean")
+        self.recorded(self.text(verdict="\ufeff" + CLEAN))
 
     def test_c8_every_form_and_level(self):
         for level in fg.LEVELS:
