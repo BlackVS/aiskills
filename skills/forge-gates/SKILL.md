@@ -623,8 +623,10 @@ forge, token or pull request, and nothing it writes is committed or pushed.
   and names the commit by its full SHA, a level the header names is `--level`,
   and the file's one `VERDICT` agrees with `--verdict`:
   `READY_FOR_HUMAN_MERGE` for `clean`, `RETURN_TO_IMPLEMENTATION` for
-  `blocker`. One file is one review. A file that fails is refused with exit 3
-  and the reason, and an earlier record of the commit stays as it was.
+  `blocker`. One file is one review: a second review header at any place of
+  the file is refused, in a quote or a code block too, so cite another
+  review's header without its brackets. A file that fails is refused with
+  exit 3 and the reason, and an earlier record of the commit stays as it was.
 
   It writes `<sha>.json` under
   `aiskills/pre-push/` in the repository's common git directory, which every

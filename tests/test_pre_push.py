@@ -325,31 +325,45 @@ class WrittenReview(Repo):
         for level in ("medium", "high"):
             self.recorded(self.text(f"[oh-code-review review] reviewed at head {self.head}"), level)
 
+    SECOND = "header: the file holds a second review header"
+
+    def other(self):
+        """Another commit's review header."""
+        return f"[oh-code-review (medium) review] reviewed at head {self.base}"
+
+    def bare(self):
+        """The first of two joined reviews: its header and no verdict of its own."""
+        return f"{self.header}\n\nBLOCKERS\n- None\n\n"
+
     def test_a16_two_reviews_in_one_file(self):
-        bare = f"{self.header}\n\nBLOCKERS\n- None\n\n"  # the first review, with no verdict of its own
-        second = "header: the file holds a second review header"
-        self.refused(self.text() + written_review(self.base), second, "verdict: more than one VERDICT line")
-        self.refused(self.text() + f"[oh-code-review (high) review] reviewed at head {self.base}\n", second)
-        self.refused(bare + written_review(self.base), second)  # the one verdict is the other commit's
-        self.refused(bare + written_review(self.base).replace("oh-code-review (medium)", "hands-bot"), second)
+        self.refused(self.text() + written_review(self.base), self.SECOND, "verdict: more than one VERDICT line")
+        self.refused(self.text() + self.other() + "\n", self.SECOND)  # the second one has no verdict
+        self.refused(self.bare() + written_review(self.base), self.SECOND)  # the one verdict is the other commit's
+        self.refused(self.bare() + written_review(self.base).replace("oh-code-review (medium)", "hands-bot"), self.SECOND)
 
-    # What the first review of two joined files leaves: its header and no verdict of its own.
-    def joined(self, line):
-        return f"{self.header}\n\nBLOCKERS\n- None\n\n{line}\n\nVERDICT\n{CLEAN}\n"
+    def test_a16_joined_without_a_final_line_break(self):
+        for mark in ("", "\ufeff"):
+            with self.subTest(mark=ascii(mark)):
+                self.refused(f"{self.header}\n\nNo findings.{mark}{written_review(self.base)}", self.SECOND)
 
-    def test_a16_a_second_header_behind_markup(self):
-        other = f"[oh-code-review (medium) review] reviewed at head {self.base}"
+    def test_a16_a_second_header_on_line_1(self):
+        self.refused(f"{self.header} {written_review(self.base)}", self.SECOND)
+
+    def test_a16_joined_to_a_review_broken_off_in_a_fenced_block(self):
+        """The second review's own block closes the first one's, and its header stands between them."""
+        second = written_review(self.base).replace("- None", "- the output:\n```\nok\n```")
+        self.refused(f"{self.bare()}```\n$ run\nerror\n{second}", self.SECOND)
+
+    def test_a16_a_second_header_at_any_place(self):
+        other = self.other()
         for line in (other, f"  {other}", f"\t{other}", f"**{other}**", f"__{other}__", f"## {other}", f"- {other}", f"* {other}",
-                     f"\u200b{other}"):
+                     f"\u200b{other}", f"> {other}", f"`{other}`", f"1. {other}", f"The review {other} came first.",
+                     f"[{other}", f"```\n{other}\n```", f"```\n{other}"):
             with self.subTest(line=line[:6]):
-                self.refused(self.joined(line), "header: the file holds a second review header")
+                self.refused(f"{self.bare()}{line}\n\nVERDICT\n{CLEAN}\n", self.SECOND)
 
-    def test_a16_what_is_no_second_header(self):
-        other = f"[oh-code-review (medium) review] reviewed at head {self.base}"
-        for line in (f"> {other}", f"`{other}`", f"- `{other}`", f"```\n{other}\n```", f"The review {other} came first.",
-                     f"1. {other}"):
-            with self.subTest(line=line[:6]):
-                self.recorded(self.joined(line))
+    def test_a16_a_header_cited_without_its_brackets(self):
+        self.recorded(self.text() + f"\nThe oh-code-review (medium) review, reviewed at head {self.base}, came first.\n")
 
     def test_a17_the_only_verdict_stands_in_a_fenced_block(self):
         bare = f"{self.header}\n\nBLOCKERS\n- None\n\n"
@@ -406,8 +420,7 @@ class WrittenReview(Repo):
         self.recorded("\ufeff" + self.text())
 
     def test_c7_a_byte_order_mark_before_a_later_header(self):
-        bare = f"{self.header}\n\nBLOCKERS\n- None\n\n"  # joined with another commit's whole review
-        self.refused(bare + "\ufeff" + written_review(self.base), "header: the file holds a second review header")
+        self.refused(self.bare() + "\ufeff" + written_review(self.base), self.SECOND)
 
     def test_c7_a_byte_order_mark_before_a_verdict_line(self):
         self.refused(self.text() + f"\n\ufeffVERDICT\n{CLEAN}\n", "verdict: more than one VERDICT line")

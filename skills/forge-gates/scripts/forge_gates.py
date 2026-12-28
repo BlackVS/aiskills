@@ -1975,9 +1975,9 @@ RECORD_VERDICT = {"clean": VERDICTS[0], "blocker": VERDICTS[1]}  # what the writ
 # Line 1 of a pre-push review: verify-delivery's local forms at every level, and nothing glued to the SHA.
 RECORD_HEADER = re.compile(r"\[oh-code-review(?: \((?P<a>low|medium|high|max|ultra)\) review| (?P<b>low|medium|high|max|ultra)"
                            r"| review)\] reviewed at head (?P<sha>[0-9a-fA-F]{7,})(?:\s.*)?")
-# A header of any reviewer, behind any mark-up (bold, a heading, a bullet). Behind a letter, a digit, ">" or a
-# backtick it is a sentence, a quoted line or inline code: no review of its own.
-ANY_HEADER = re.compile(r"(?:[^\w>`\[]|_)*\[[^\]]*\][ \t]+reviewed at head\b")
+# A header of any reviewer, at any place: where files were joined, it can follow any text, or stand in what
+# reads as a fenced block. No bracket inside the brackets, so a long line is read in linear time.
+ANY_HEADER = re.compile(r"\[[^\[\]]*\][ \t]+reviewed at head\b")
 VERDICT_ALONE = re.compile(VERDICT_LINE.pattern + "$")
 HOOK_MARKER = "# aiskills pre-push review gate: written by forge_gates.py install-hook"
 
@@ -2047,8 +2047,9 @@ def written_review_problems(text, head, level, verdict):
         problems.append(f"header: it names the commit by the abbreviated SHA {sha[:12]}: name its full SHA")
     elif sha != head:
         problems.append(f"header: it names another commit ({sha[:12]})")
-    if len(owner_lines(text, ANY_HEADER)) > 1:
-        problems.append("header: the file holds a second review header: one file is one review")
+    if len(ANY_HEADER.findall(text)) > 1:
+        problems.append("header: the file holds a second review header, at any place: one file is one review, "
+                        "and another review's header is cited without its brackets")
     named = m and (m.group("a") or m.group("b"))
     if named and named != level:
         problems.append(f"level: the header says {named}, --level says {level}")
