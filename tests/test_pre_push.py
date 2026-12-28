@@ -257,8 +257,15 @@ class WrittenReview(Repo):
         self.assertEqual(sorted(record), ["head", "level", "time", "tool", "verdict"])  # the shape of 1.51
         self.assertEqual((record["head"], record["level"], record["verdict"]), (self.head, level, verdict))
 
-    def text(self, header=None, verdict=CLEAN):
-        return f"{header or self.header}\n\nBLOCKERS\n- None\n\nVERDICT\n{verdict}\n"
+    END = "\nReview: oh-code-review (medium) via a test\n"
+
+    def text(self, header=None, verdict=CLEAN, level="medium"):
+        return f"{header or self.header}\n\nBLOCKERS\n- None\n\nVERDICT\n{verdict}\n{self.END.replace('medium', level)}"
+
+    def refused_for(self, text, says):
+        """TEXT is refused, and SAYS begins the one problem it has: the row's rule alone decides."""
+        problems = self.refused(text, says).split("nothing is recorded: ", 1)[1]
+        self.assertTrue(problems.startswith(says) and "; " not in problems, problems)
 
     def test_a1_no_review_file(self):
         self.usage("--review-file FILE")
@@ -323,7 +330,8 @@ class WrittenReview(Repo):
 
     def test_a15_a_header_without_a_level(self):
         for level in ("medium", "high"):
-            self.recorded(self.text(f"[oh-code-review review] reviewed at head {self.head}"), level)
+            header = f"[oh-code-review review] reviewed at head {self.head}"
+            self.recorded(self.text(header, level=level), level)
 
     SECOND = "header: the file holds a second review header"
 
@@ -363,18 +371,77 @@ class WrittenReview(Repo):
                 self.refused(f"{self.bare()}{line}\n\nVERDICT\n{CLEAN}\n", self.SECOND)
 
     def test_a16_a_header_cited_without_its_brackets(self):
-        self.recorded(self.text() + f"\nThe oh-code-review (medium) review, reviewed at head {self.base}, came first.\n")
+        cited = f"\nThe oh-code-review (medium) review, reviewed at head {self.base}, came first.\n"
+        self.recorded(self.text().replace(self.END, cited + self.END))
+
+    PLACE = "verdict: VERDICT must begin its line, with a blank line before it"
+    AFTER = "verdict: a code fence stands after VERDICT"
+    LAST = "attribution: the last line must be: Review: oh-code-review (medium) via <client>"
+    OWN = f"VERDICT\n{CLEAN}\n"
 
     def test_a17_the_only_verdict_stands_in_a_fenced_block(self):
-        bare = f"{self.header}\n\nBLOCKERS\n- None\n\n"
         for fence in ("```", "~~~~"):
-            self.refused(f"{bare}{fence}\nVERDICT\n{CLEAN}\n{fence}\n", "verdict: the only VERDICT line stands in a fenced block")
+            self.refused_for(f"{self.bare()}{fence}\n\n{self.OWN}{fence}\n{self.END}", self.AFTER)
         self.refused(self.text() + f"```\nVERDICT\n{BLOCKER}\n```\n", "verdict: more than one VERDICT line")
+
+    def test_a17_an_indented_example_under_a_finding(self):
+        """The example of the second external review, as it was and with the attribution after it."""
+        example = f"- Example output\n\n    ~~~text\n    VERDICT\n    {CLEAN}\n    ~~~\n"
+        self.refused(self.bare() + example, self.PLACE, self.LAST)
+        self.refused_for(self.bare() + example + self.END, self.PLACE)
+
+    def test_a17_an_example_after_a_list_items_own_block(self):
+        self.refused_for(f"{self.bare()}- ```\n  $ run\n  ```\n\n```\n\n{self.OWN}```\n{self.END}", self.AFTER)
+
+    def test_a17_an_indented_block_without_a_fence(self):
+        for indent in ("    ", "\t", " "):
+            self.refused_for(f"{self.bare()}The output:\n\n{indent}VERDICT\n{indent}{CLEAN}\n{self.END}", self.PLACE)
+
+    def test_a17_a_verdict_that_continues_a_quote_or_a_list_paragraph(self):
+        for line in ("> The other review said", "- The other review said", "The other review said"):
+            self.refused_for(f"{self.bare()}{line}\n{self.OWN}{self.END}", self.PLACE)
+
+    def test_a17_white_space_that_markdown_does_not_read_as_blank(self):
+        for space in ("\u00a0", "\u3000", "\f", "\v", "\u2028", "\x85"):
+            with self.subTest(space=ascii(space)):
+                self.refused_for(f"{self.bare()}> The other review said\n{space}\n{self.OWN}{self.END}", self.PLACE)
+        self.recorded(self.text().replace("\nVERDICT\n", "\n \t\nVERDICT \t\n \t\n"))
+
+    def test_a17_the_verdict_does_not_begin_its_line(self):
+        for value in (f"  {CLEAN}", f"\t{CLEAN}", f"\u00a0\n{CLEAN}"):
+            self.refused_for(self.text(verdict=value), "verdict: the verdict must begin the next line")
+
+    def test_a17_a_fence_line_after_the_verdict(self):
+        for fence in ("```", "~~~", "`````", "```text", "  ```", "     ```", "\t~~~", "> ```", ">```", "> > ~~~", "- ```", "* ```",
+                      "+ ~~~", "1. ```", "12) ```", "- > 1. ```", "```code``` is why"):
+            with self.subTest(fence=fence):
+                self.refused_for(f"{self.bare()}{self.OWN}\n{fence}\n{self.END}", self.AFTER)
+
+    def test_a17_broken_off_inside_an_example(self):
+        self.refused_for(f"{self.bare()}```\n\n{self.OWN}", self.LAST)
+
+    def test_a17_the_attribution_is_not_the_last_line(self):
+        for end in ("", self.END + "\nMore.\n", self.END.replace("Review:", " Review:"), self.END.replace("Review:", "> Review:"),
+                    self.END.replace(" via a test", ""), self.END + "\u00a0\n"):
+            with self.subTest(end=ascii(end)):
+                self.refused_for(f"{self.bare()}{self.OWN}{end}", self.LAST)
+        self.recorded(self.text() + "\n \t\n")
+
+    def test_a17_the_attribution_names_another_level(self):
+        self.refused_for(self.text(level="high"), "level: the attribution says high, --level says medium")
+        self.refused_for(self.text(f"[oh-code-review review] reviewed at head {self.head}", level="low"),
+                         "level: the attribution says low, --level says medium")
+
+    def test_a17_fenced_blocks_before_the_verdict(self):
+        for block in ("```\nx\n```", "- ```\n  $ run\n  ```", "- x\n\n    ~~~text\n    y\n    ~~~", "> ```\n> z\n> ```", "```code``` is why"):
+            with self.subTest(block=block):
+                self.recorded(f"{self.bare()}{block}\n\n{self.OWN}{self.END}")
 
     def test_a_refusal_leaves_an_earlier_record_as_it_was(self):
         self.recorded(self.text())
         before = self.path.read_bytes(), self.path.stat().st_mtime_ns
-        for text in ("", "prose\n", self.text(verdict=BLOCKER)):
+        for text in ("", "prose\n", self.text(verdict=BLOCKER), self.text().replace("VERDICT", " VERDICT"),
+                     self.text().replace(self.END, "\n```\n" + self.END), self.text().replace(self.END, ""), self.text(level="high")):
             self.assertEqual(self.call(text)[0], 3)
         self.assertEqual(self.run_fg("record-review", "--head", self.head, "--level", "medium", "--verdict", "blocker")[0], 2)
         self.assertTrue(self.path.exists())
@@ -432,8 +499,8 @@ class WrittenReview(Repo):
 
     def test_c8_every_form_and_level(self):
         for level in fg.LEVELS:
-            self.recorded(self.text(f"[oh-code-review ({level}) review] reviewed at head {self.head}"), level)
-            self.recorded(self.text(f"[oh-code-review {level}] reviewed at head {self.head}"), level)
+            self.recorded(self.text(f"[oh-code-review ({level}) review] reviewed at head {self.head}", level=level), level)
+            self.recorded(self.text(f"[oh-code-review {level}] reviewed at head {self.head}", level=level), level)
 
     def test_c9_a_level_that_does_not_exist(self):
         for form in ("(extreme) review", "extreme", "(MEDIUM) review", "() review"):
@@ -526,6 +593,7 @@ class Boundary(BoundaryBase):
         self.assertIn("skills dir", p.stderr)  # the command names the installed copy
         self.assertIn("--verdict clean --review-file FILE", p.stderr)
         self.assertIn(f"line 1 is: [oh-code-review (medium) review] reviewed at head {head}", p.stderr)
+        self.assertIn("and whose last line is: Review: oh-code-review (medium) via <client>", p.stderr)
         self.assertIn("run alone, never chained with another", p.stderr)
 
         p = self.tool("record-review", "--head", head, "--level", "medium", "--verdict", "clean")  # 1.51's call

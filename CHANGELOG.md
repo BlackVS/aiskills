@@ -23,7 +23,9 @@ content fixes inside existing skills. The current version is in `VERSION`.
   repository, or at a path git ignores. Its first line is
   `[oh-code-review (medium) review] reviewed at head <full SHA>`, and it holds
   `VERDICT` alone on a line and `READY_FOR_HUMAN_MERGE` on the next
-  (`RETURN_TO_IMPLEMENTATION` for `--verdict blocker`). Then run this on its
+  (`RETURN_TO_IMPLEMENTATION` for `--verdict blocker`). No fenced block stands
+  after the verdict, and the last line is
+  `Review: oh-code-review (medium) via <client>`. Then run this on its
   own, never chained with another command:
 
   ```sh

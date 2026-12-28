@@ -1978,7 +1978,8 @@ RECORD_HEADER = re.compile(r"\[oh-code-review(?: \((?P<a>low|medium|high|max|ult
 # A header of any reviewer, at any place: where files were joined, it can follow any text, or stand in what
 # reads as a fenced block. No bracket inside the brackets, so a long line is read in linear time.
 ANY_HEADER = re.compile(r"\[[^\[\]]*\][ \t]+reviewed at head\b")
-VERDICT_ALONE = re.compile(VERDICT_LINE.pattern + "$")
+# A line that opens or closes a fenced block, whatever list or quote it belongs to.
+ANY_FENCE = re.compile(r"(?:[ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])*(?:`{3,}|~{3,})")
 HOOK_MARKER = "# aiskills pre-push review gate: written by forge_gates.py install-hook"
 
 
@@ -2033,6 +2034,26 @@ def read_record(path):
     return doc if isinstance(doc, dict) else None
 
 
+def blank(line):
+    """Whether Markdown reads LINE as a blank one: no other white space counts."""
+    return not line.strip(" \t")
+
+
+def not_the_reviews_own(lines):
+    """Why the one VERDICT line of LINES is not the review's own verdict, or None when it is. No block is
+    read, since only a full Markdown reader finds where one ends: a line at the first column after a blank
+    line is in no list, quote or indented block, and a closed fenced block has its last fence after it."""
+    at = next((i for i, l in enumerate(lines) if l.rstrip(" \t") == "VERDICT"), None)
+    if at is None or not blank(lines[at - 1]):
+        return "VERDICT must begin its line, with a blank line before it"
+    if any(ANY_FENCE.match(l) for l in lines[at + 1:]):
+        return "a code fence stands after VERDICT, so it can be an example's: put every fenced block before it"
+    value = next((l for l in lines[at + 1:] if not blank(l)), "")
+    if value.rstrip(" \t") not in VERDICTS:
+        return "the verdict must begin the next line after VERDICT that is not blank"
+    return None
+
+
 def written_review_problems(text, head, level, verdict):
     """Why TEXT is not the written review of HEAD at LEVEL with VERDICT; empty when it is. A problem
     repeats nothing of TEXT but the first digits of the SHA it names, a level and a verdict word."""
@@ -2054,14 +2075,21 @@ def written_review_problems(text, head, level, verdict):
     if named and named != level:
         problems.append(f"level: the header says {named}, --level says {level}")
     value, why, _ = read_verdict(lines)
-    if value and not owner_lines(text, VERDICT_ALONE):
-        why = "the only VERDICT line stands in a fenced block: the review itself has none"
+    text_lines = text.split("\n")  # Markdown's lines: splitlines() also ends one at a form feed, for example
+    misplaced = value and not_the_reviews_own(text_lines)
+    if misplaced:
+        why = misplaced
     elif value == VERDICTS[2]:
         why = f"{value}: no review ran, so there is none to record"
     elif value and value != RECORD_VERDICT[verdict]:
         why = f"the review says {value}, --verdict says {verdict}"
     if why:
         problems.append(f"verdict: {why}")
+    last = ATTRIBUTION.fullmatch(next((l for l in reversed(text_lines) if not blank(l)), ""))
+    if not last:
+        problems.append(f"attribution: the last line must be: Review: oh-code-review ({level}) via <client>")
+    elif last.group("level") != level:
+        problems.append(f"level: the attribution says {last.group('level')}, --level says {level}")
     return problems
 
 
@@ -2314,7 +2342,9 @@ def build_parser():
                     help="clean: every finding fixed or waived; blocker: a finding stands")
     rr.add_argument("--review-file", metavar="FILE",
                     help="required: the written review of that commit. Line 1 is its header, with the full SHA; its "
-                         "VERDICT is READY_FOR_HUMAN_MERGE for clean, RETURN_TO_IMPLEMENTATION for blocker")
+                         "VERDICT is READY_FOR_HUMAN_MERGE for clean, RETURN_TO_IMPLEMENTATION for blocker; its last "
+                         "line is the attribution. Write it first, then run record-review alone, never chained with "
+                         "another command")
     rr.add_argument("--repo", metavar="DIR", help="the repository (default: the current directory)")
     pp = sub.add_parser("pre-push", allow_abbrev=False,
                         help="git's pre-push hook: reads git's lines on stdin; the hook install-hook writes runs it")
@@ -2356,6 +2386,7 @@ def pre_push_summary(doc):
             lines += [f"pre-push review gate: {r['ref']} at {r['head']} is refused: {r['detail']}.",
                       "  Run the medium review of this head, fix or have waived every finding, and write its result to a file",
                       f"  whose line 1 is: [oh-code-review (medium) review] reviewed at head {r['head']}",
+                      "  and whose last line is: Review: oh-code-review (medium) via <client>",
                       "  Then record it with this command, run alone, never chained with another:",
                       f'    "{pathlib.Path(sys.executable).resolve().as_posix()}" "{pathlib.Path(__file__).resolve().as_posix()}" '
                       f"record-review --head {r['head']} "

@@ -619,13 +619,20 @@ forge, token or pull request, and nothing it writes is committed or pushed.
       VERDICT
       READY_FOR_HUMAN_MERGE
 
+      Review: oh-code-review (medium) via <client>
+
   It records nothing unless line 1 of the file is this header (at any level)
   and names the commit by its full SHA, a level the header names is `--level`,
   and the file's one `VERDICT` agrees with `--verdict`:
   `READY_FOR_HUMAN_MERGE` for `clean`, `RETURN_TO_IMPLEMENTATION` for
   `blocker`. One file is one review: a second review header at any place of
   the file is refused, in a quote or a code block too, so cite another
-  review's header without its brackets. A file that fails is refused with
+  review's header without its brackets. `VERDICT` begins its line after a
+  blank line, the verdict begins the next line that is not blank, and no line
+  after them begins with a code fence, so put every fenced block before
+  `VERDICT`. The last line is the attribution at the level given with
+  `--level`: it shows that the review was finished. A file that fails is
+  refused with
   exit 3 and the reason, and an earlier record of the commit stays as it was.
 
   It writes `<sha>.json` under

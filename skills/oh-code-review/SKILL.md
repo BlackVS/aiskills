@@ -371,7 +371,9 @@ write the review's result out, in the output format, and save it to that file.
 Its first line is
 `[oh-code-review (medium) review] reviewed at head <full SHA>`, and its
 `VERDICT` is `READY_FOR_HUMAN_MERGE` for `clean`, `RETURN_TO_IMPLEMENTATION`
-for `blocker`. Only then run `record-review`, as a command of its own, never
+for `blocker`. Put every fenced block before `VERDICT`, and end the file with
+the attribution line, `Review: oh-code-review (medium) via <client>`, although
+this review is not posted. Only then run `record-review`, as a command of its own, never
 chained with another. Record only a review that ran, of the head about to be
 pushed. At the pre-merge level, name in the findings
 every push of the range that skipped the gate (`check-links` lists them
