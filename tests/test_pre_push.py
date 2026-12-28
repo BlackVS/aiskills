@@ -370,6 +370,21 @@ class WrittenReview(Repo):
             with self.subTest(line=line[:6]):
                 self.refused(f"{self.bare()}{line}\n\nVERDICT\n{CLEAN}\n", self.SECOND)
 
+    def test_a16_a_second_header_in_another_spelling(self):
+        """Joined after a review broken off before its verdict; none of them is a header as line 1."""
+        self.recorded(self.text())
+        before = self.path.read_bytes(), self.path.stat().st_mtime_ns
+        name, rest = "[oh-code-review (medium) review]", f"head {self.base}"
+        for header in (f"{name} reviewed at  {rest}", f"{name}reviewed at {rest}", f"**{name}** reviewed at {rest}",
+                       f"__{name}__ reviewed at {rest}", f"{name}\u00a0reviewed at {rest}", f"{name} Reviewed at {rest}",
+                       f"{name}\nreviewed at {rest}", f"`{name}` reviewed at {rest}", f"{name}: reviewed\nat {rest}"):
+            with self.subTest(header=ascii(header[:44])):
+                code, doc, _ = self.call(self.bare() + written_review(self.base).replace(self.other(), header))
+                self.assertEqual((code, doc["outcome"]), (3, "refused"))
+                self.assertIn(self.SECOND, doc["reason"])
+                self.assertEqual((self.path.read_bytes(), self.path.stat().st_mtime_ns), before)
+                self.assertEqual(self.call(self.text(header.replace(self.base, self.head)))[0], 3)
+
     def test_a16_a_header_cited_without_its_brackets(self):
         cited = f"\nThe oh-code-review (medium) review, reviewed at head {self.base}, came first.\n"
         self.recorded(self.text().replace(self.END, cited + self.END))

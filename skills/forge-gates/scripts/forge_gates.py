@@ -1976,8 +1976,9 @@ RECORD_VERDICT = {"clean": VERDICTS[0], "blocker": VERDICTS[1]}  # what the writ
 RECORD_HEADER = re.compile(r"\[oh-code-review(?: \((?P<a>low|medium|high|max|ultra)\) review| (?P<b>low|medium|high|max|ultra)"
                            r"| review)\] reviewed at head (?P<sha>[0-9a-fA-F]{7,})(?:\s.*)?")
 # A header of any reviewer, at any place: where files were joined, it can follow any text, or stand in what
-# reads as a fenced block. No bracket inside the brackets, so a long line is read in linear time.
-ANY_HEADER = re.compile(r"\[[^\[\]]*\][ \t]+reviewed at head\b")
+# reads as a fenced block. Looser than line 1: mark-up or white space may differ, a letter or digit may not stand
+# between. No bracket inside the brackets, so a long line is read in linear time.
+ANY_HEADER = re.compile(r"\[[^\[\]]*\](?:_|[^\w\[\]])*reviewed\s+at\s+head\b", re.I)
 # A line that opens or closes a fenced block, whatever list or quote it belongs to.
 ANY_FENCE = re.compile(r"(?:[ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])*(?:`{3,}|~{3,})")
 HOOK_MARKER = "# aiskills pre-push review gate: written by forge_gates.py install-hook"
