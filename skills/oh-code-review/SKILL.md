@@ -372,9 +372,11 @@ Its first line is
 `[oh-code-review (medium) review] reviewed at head <full SHA>`, and its
 `VERDICT` is `READY_FOR_HUMAN_MERGE` for `clean`, `RETURN_TO_IMPLEMENTATION`
 for `blocker`. Put every fenced block before `VERDICT`, and end the file with
-the attribution line, `Review: oh-code-review (medium) via <client>`, although
-this review is not posted. Only then run `record-review`, as a command of its own, never
-chained with another. Record only a review that ran, of the head about to be
+the attribution line, the commit and the verdict,
+`Review: oh-code-review (medium) via <client>, head <full SHA>, READY_FOR_HUMAN_MERGE`,
+although this review is not posted. A clean review names neither of the two
+other verdict words in its text. Only then run `record-review`, as a command
+of its own, never chained with another. Record only a review that ran, of the head about to be
 pushed. At the pre-merge level, name in the findings
 every push of the range that skipped the gate (`check-links` lists them
 under `skips`).

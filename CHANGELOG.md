@@ -25,8 +25,10 @@ content fixes inside existing skills. The current version is in `VERSION`.
   `VERDICT` alone on a line and `READY_FOR_HUMAN_MERGE` on the next
   (`RETURN_TO_IMPLEMENTATION` for `--verdict blocker`). No fenced block stands
   after the verdict, and the last line is
-  `Review: oh-code-review (medium) via <client>`. Then run this on its
-  own, never chained with another command:
+  `Review: oh-code-review (medium) via <client>, head <full SHA>, READY_FOR_HUMAN_MERGE`,
+  with the same verdict word as above. A review recorded as clean names
+  neither `RETURN_TO_IMPLEMENTATION` nor `REVIEW_COULD_NOT_RUN` in its text.
+  Then run this on its own, never chained with another command:
 
   ```sh
   python3 <skills>/forge-gates/scripts/forge_gates.py record-review --head <full SHA> --level medium --verdict clean --review-file <file>

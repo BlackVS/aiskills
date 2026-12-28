@@ -1975,10 +1975,10 @@ RECORD_VERDICT = {"clean": VERDICTS[0], "blocker": VERDICTS[1]}  # what the writ
 # Line 1 of a pre-push review: verify-delivery's local forms at every level, and nothing glued to the SHA.
 RECORD_HEADER = re.compile(r"\[oh-code-review(?: \((?P<a>low|medium|high|max|ultra)\) review| (?P<b>low|medium|high|max|ultra)"
                            r"| review)\] reviewed at head (?P<sha>[0-9a-fA-F]{7,})(?:\s.*)?")
-# A header of any reviewer, at any place: where files were joined, it can follow any text, or stand in what
-# reads as a fenced block. Looser than line 1: mark-up or white space may differ, a letter or digit may not stand
-# between. No bracket inside the brackets, so a long line is read in linear time.
-ANY_HEADER = re.compile(r"\[[^\[\]]*\](?:_|[^\w\[\]])*reviewed\s+at\s+head\b", re.I)
+# Its last line: the attribution, the commit once more, and the verdict. So the end of the file, and not only a text
+# somewhere in it, says what was reviewed and decided, whatever the file quotes or was joined with.
+RECORD_END = re.compile(r"Review: oh-code-review \((?P<level>low|medium|high|max|ultra)\) via \S.*, head (?P<sha>[0-9a-fA-F]{7,}), "
+                        r"(?P<verdict>READY_FOR_HUMAN_MERGE|RETURN_TO_IMPLEMENTATION)[ \t]*")
 # A line that opens or closes a fenced block, whatever list or quote it belongs to.
 ANY_FENCE = re.compile(r"(?:[ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])*(?:`{3,}|~{3,})")
 HOOK_MARKER = "# aiskills pre-push review gate: written by forge_gates.py install-hook"
@@ -2068,6 +2068,18 @@ def not_the_reviews_own(lines):
     return None
 
 
+def letters(text):
+    """TEXT by its letters A to Z alone, so that no mark-up, white space or case in a word makes it another one."""
+    return re.sub(r"[^A-Za-z]", "", text).upper()
+
+
+def other_commit(sha, head):
+    """Why SHA does not name HEAD, or None when it does."""
+    if len(sha) < len(head):
+        return f"it names the commit by the abbreviated SHA {sha[:12]}: name its full SHA"
+    return None if sha == head else f"it names another commit ({sha[:12]})"
+
+
 def written_review_problems(text, head, level, verdict):
     """Why TEXT is not the written review of HEAD at LEVEL with VERDICT; empty when it is. A problem
     repeats nothing of TEXT but the first digits of the SHA it names, a level and a verdict word."""
@@ -2078,13 +2090,8 @@ def written_review_problems(text, head, level, verdict):
     if not m or len(sha) > len(head):
         problems.append("header: line 1 is not the header of a written review, for example "
                         "[oh-code-review (medium) review] reviewed at head <full SHA>")
-    elif len(sha) < len(head):
-        problems.append(f"header: it names the commit by the abbreviated SHA {sha[:12]}: name its full SHA")
-    elif sha != head:
-        problems.append(f"header: it names another commit ({sha[:12]})")
-    if len(ANY_HEADER.findall(text)) > 1:
-        problems.append("header: the file holds a second review header, at any place: one file is one review, "
-                        "and another review's header is cited without its brackets")
+    elif other_commit(sha, head):
+        problems.append(f"header: {other_commit(sha, head)}")
     named = m and (m.group("a") or m.group("b"))
     if named and named != level:
         problems.append(f"level: the header says {named}, --level says {level}")
@@ -2097,13 +2104,22 @@ def written_review_problems(text, head, level, verdict):
         why = f"{value}: no review ran, so there is none to record"
     elif value and value != RECORD_VERDICT[verdict]:
         why = f"the review says {value}, --verdict says {verdict}"
+    if verdict == "clean" and not why:
+        word = next((w for w in VERDICTS[1:] if letters(w) in letters(text)), None)
+        why = word and f"a review recorded as clean holds {word} at no place, in any layout or as plain words"
     if why:
         problems.append(f"verdict: {why}")
-    last = ATTRIBUTION.fullmatch(next((l for l in reversed(text_lines) if not blank(l)), ""))
-    if not last:
-        problems.append(f"attribution: the last line must be: Review: oh-code-review ({level}) via <client>")
-    elif last.group("level") != level:
-        problems.append(f"level: the attribution says {last.group('level')}, --level says {level}")
+    last = RECORD_END.fullmatch(next((l for l in reversed(text_lines) if not blank(l)), ""))
+    sha = last.group("sha").lower() if last else ""
+    if not last or len(sha) > len(head):
+        problems.append(f"last line: it must be: Review: oh-code-review ({level}) via <client>, head <full SHA>, "
+                        + RECORD_VERDICT[verdict])
+    elif other_commit(sha, head):
+        problems.append(f"last line: {other_commit(sha, head)}")
+    if last and last.group("level") != level:
+        problems.append(f"level: the last line says {last.group('level')}, --level says {level}")
+    if last and last.group("verdict") != RECORD_VERDICT[verdict]:
+        problems.append(f"last line: it says {last.group('verdict')}, --verdict says {verdict}")
     return problems
 
 
@@ -2356,8 +2372,8 @@ def build_parser():
     rr.add_argument("--review-file", metavar="FILE",
                     help="required: the written review of that commit. Line 1 is its header, with the full SHA; its "
                          "VERDICT is READY_FOR_HUMAN_MERGE for clean, RETURN_TO_IMPLEMENTATION for blocker; its last "
-                         "line is the attribution. Write it first, then run record-review alone, never chained with "
-                         "another command")
+                         "line is: Review: oh-code-review (LEVEL) via CLIENT, head SHA, and that verdict. Write it "
+                         "first, then run record-review alone, never chained with another command")
     rr.add_argument("--repo", metavar="DIR", help="the repository (default: the current directory)")
     pp = sub.add_parser("pre-push", allow_abbrev=False,
                         help="git's pre-push hook: reads git's lines on stdin; the hook install-hook writes runs it")
@@ -2399,7 +2415,7 @@ def pre_push_summary(doc):
             lines += [f"pre-push review gate: {r['ref']} at {r['head']} is refused: {r['detail']}.",
                       "  Run the medium review of this head, fix or have waived every finding, and write its result to a file",
                       f"  whose line 1 is: [oh-code-review (medium) review] reviewed at head {r['head']}",
-                      "  and whose last line is: Review: oh-code-review (medium) via <client>",
+                      f"  and whose last line is: Review: oh-code-review (medium) via <client>, head {r['head']}, {VERDICTS[0]}",
                       "  Then record it with this command, run alone, never chained with another:",
                       f'    "{pathlib.Path(sys.executable).resolve().as_posix()}" "{pathlib.Path(__file__).resolve().as_posix()}" '
                       f"record-review --head {r['head']} "

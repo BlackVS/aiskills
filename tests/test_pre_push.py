@@ -19,8 +19,9 @@ CLEAN, BLOCKER = "READY_FOR_HUMAN_MERGE", "RETURN_TO_IMPLEMENTATION"
 
 def written_review(head, level="medium", verdict="clean"):
     """The text of a pre-push review of HEAD, as record-review reads it."""
+    word = CLEAN if verdict == "clean" else BLOCKER
     return (f"[oh-code-review ({level}) review] reviewed at head {head}\n\nCURRENT OBJECTIVE\nA change.\n\nBLOCKERS\n- None\n\n"
-            f"VERDICT\n{CLEAN if verdict == 'clean' else BLOCKER}\n\nReview: oh-code-review ({level}) via a test\n")
+            f"VERDICT\n{word}\n\nReview: oh-code-review ({level}) via a test, head {head}, {word}\n")
 
 
 @unittest.skipUnless(shutil.which("git"), "no git")
@@ -257,15 +258,20 @@ class WrittenReview(Repo):
         self.assertEqual(sorted(record), ["head", "level", "time", "tool", "verdict"])  # the shape of 1.51
         self.assertEqual((record["head"], record["level"], record["verdict"]), (self.head, level, verdict))
 
-    END = "\nReview: oh-code-review (medium) via a test\n"
+    @property
+    def END(self):
+        return f"\nReview: oh-code-review (medium) via a test, head {self.head}, {CLEAN}\n"
 
     def text(self, header=None, verdict=CLEAN, level="medium"):
-        return f"{header or self.header}\n\nBLOCKERS\n- None\n\nVERDICT\n{verdict}\n{self.END.replace('medium', level)}"
+        end = self.END.replace("medium", level)
+        end = end.replace(CLEAN, BLOCKER) if BLOCKER in verdict else end
+        return f"{header or self.header}\n\nBLOCKERS\n- None\n\nVERDICT\n{verdict}\n{end}"
 
     def refused_for(self, text, says):
         """TEXT is refused, and SAYS begins the one problem it has: the row's rule alone decides."""
         problems = self.refused(text, says).split("nothing is recorded: ", 1)[1]
         self.assertTrue(problems.startswith(says) and "; " not in problems, problems)
+        return problems
 
     def test_a1_no_review_file(self):
         self.usage("--review-file FILE")
@@ -319,6 +325,28 @@ class WrittenReview(Repo):
         self.refused(self.text(verdict=BLOCKER), f"verdict: the review says {BLOCKER}, --verdict says clean")
         self.refused(self.text(), f"verdict: the review says {CLEAN}, --verdict says blocker", verdict="blocker")
 
+    def test_a12_the_last_line_disagrees(self):
+        for own, last in ((CLEAN, BLOCKER), (BLOCKER, CLEAN)):
+            text = self.text(verdict=own)
+            text = text[:text.rindex(own)] + last + "\n"
+            for option, word in (("clean", CLEAN), ("blocker", BLOCKER)):
+                says = f"last line: it says {last}, --verdict says {option}" if last != word else f"verdict: the review says {own}"
+                self.refused(text, says, verdict=option)
+
+    def test_a8_the_verdict_of_a_pasted_review(self):
+        """A review with no VERDICT of its own that holds another one whole: its own last line decides."""
+        for commit in (self.base, self.head):
+            for pasted, option in ((CLEAN, "clean"), (BLOCKER, "blocker")):
+                other = written_review(commit, verdict=option)
+                for text in (other, "```\n" + other, f"<!--\n{other}-->\n", "<!--\n" + other):
+                    with self.subTest(commit=commit[:7], pasted=pasted, text=text[:5]):
+                        whole = f"{self.bare()}The other review:\n\n{text}"
+                        self.recorded(f"{whole}{self.END.replace(CLEAN, pasted)}", verdict=option)
+                        self.path.unlink()
+                        against = f"{whole}{self.END.replace(CLEAN, BLOCKER if pasted == CLEAN else CLEAN)}"
+                        self.refused(against, "last line: it says ", verdict=option)
+                        self.refused(against, "verdict: the review says ", verdict="blocker" if option == "clean" else "clean")
+
     def test_a13_a_review_that_could_not_run(self):
         for verdict in ("clean", "blocker"):
             self.refused(self.text(verdict="REVIEW_COULD_NOT_RUN"), "verdict: REVIEW_COULD_NOT_RUN: no review ran", verdict=verdict)
@@ -333,7 +361,32 @@ class WrittenReview(Repo):
             header = f"[oh-code-review review] reviewed at head {self.head}"
             self.recorded(self.text(header, level=level), level)
 
-    SECOND = "header: the file holds a second review header"
+    CLEAN_HOLDS = "verdict: a review recorded as clean holds "
+
+    def test_a9_a_contradicting_verdict_in_a_clean_file(self):
+        for mark in ("__VERDICT__", "_VERDICT_", "## Verdict", "Verdict:", "1. VERDICT", "+ VERDICT", "| VERDICT |",
+                     "<b>VERDICT</b>", "FINAL VERDICT", "The first pass said:"):
+            for place in (self.text().replace("VERDICT\n", f"{mark}\n{BLOCKER}\n\nVERDICT\n", 1),
+                          self.text().replace(self.END, f"\n{mark}\n{BLOCKER}\n{self.END}")):
+                with self.subTest(mark=mark):
+                    self.refused_for(place, self.CLEAN_HOLDS + BLOCKER)
+
+    def test_a9_the_other_verdict_words_in_every_spelling(self):
+        for word in (BLOCKER, "REVIEW_COULD_NOT_RUN"):
+            for text in (word, word.lower(), word.replace("_", "\\_"), word.replace("_", " "), word.replace("_", "_\n"),
+                         word.replace("_", "\n> "), f"`{word}`", f"__{word}__", f"**{word[:6]}**{word[6:]}", f"<b>{word}</b>.",
+                         word.capitalize().replace("_", "-"), f"x{word}x"):
+                with self.subTest(text=text):
+                    self.refused_for(self.text().replace("- None", f"- None. {text}"), self.CLEAN_HOLDS + word)
+
+    def test_a9_a_blocker_review_may_hold_every_verdict_word(self):
+        text = self.text(verdict=BLOCKER).replace("- None", f"- It is not {CLEAN}, {BLOCKER} or REVIEW_COULD_NOT_RUN.")
+        self.recorded(text, verdict="blocker")
+
+    def test_a9_a_second_verdict_that_agrees_changes_nothing(self):
+        self.recorded(self.text().replace("- None", f"- None\n\n__VERDICT__\n{CLEAN}"))
+
+    OTHER_END = "last line: it names another commit"
 
     def other(self):
         """Another commit's review header."""
@@ -343,55 +396,56 @@ class WrittenReview(Repo):
         """The first of two joined reviews: its header and no verdict of its own."""
         return f"{self.header}\n\nBLOCKERS\n- None\n\n"
 
-    def test_a16_two_reviews_in_one_file(self):
-        self.refused(self.text() + written_review(self.base), self.SECOND, "verdict: more than one VERDICT line")
-        self.refused(self.text() + self.other() + "\n", self.SECOND)  # the second one has no verdict
-        self.refused(self.bare() + written_review(self.base), self.SECOND)  # the one verdict is the other commit's
-        self.refused(self.bare() + written_review(self.base).replace("oh-code-review (medium)", "hands-bot"), self.SECOND)
-
-    def test_a16_joined_without_a_final_line_break(self):
-        for mark in ("", "\ufeff"):
-            with self.subTest(mark=ascii(mark)):
-                self.refused(f"{self.header}\n\nNo findings.{mark}{written_review(self.base)}", self.SECOND)
-
-    def test_a16_a_second_header_on_line_1(self):
-        self.refused(f"{self.header} {written_review(self.base)}", self.SECOND)
-
-    def test_a16_joined_to_a_review_broken_off_in_a_fenced_block(self):
-        """The second review's own block closes the first one's, and its header stands between them."""
-        second = written_review(self.base).replace("- None", "- the output:\n```\nok\n```")
-        self.refused(f"{self.bare()}```\n$ run\nerror\n{second}", self.SECOND)
-
-    def test_a16_a_second_header_at_any_place(self):
-        other = self.other()
-        for line in (other, f"  {other}", f"\t{other}", f"**{other}**", f"__{other}__", f"## {other}", f"- {other}", f"* {other}",
-                     f"\u200b{other}", f"> {other}", f"`{other}`", f"1. {other}", f"The review {other} came first.",
-                     f"[{other}", f"```\n{other}\n```", f"```\n{other}"):
-            with self.subTest(line=line[:6]):
-                self.refused(f"{self.bare()}{line}\n\nVERDICT\n{CLEAN}\n", self.SECOND)
-
-    def test_a16_a_second_header_in_another_spelling(self):
-        """Joined after a review broken off before its verdict; none of them is a header as line 1."""
+    def test_a16_joined_to_a_review_of_another_commit(self):
+        """Whatever the second header looks like, and with none; an earlier record stays as it was."""
         self.recorded(self.text())
         before = self.path.read_bytes(), self.path.stat().st_mtime_ns
-        name, rest = "[oh-code-review (medium) review]", f"head {self.base}"
-        for header in (f"{name} reviewed at  {rest}", f"{name}reviewed at {rest}", f"**{name}** reviewed at {rest}",
-                       f"__{name}__ reviewed at {rest}", f"{name}\u00a0reviewed at {rest}", f"{name} Reviewed at {rest}",
-                       f"{name}\nreviewed at {rest}", f"`{name}` reviewed at {rest}", f"{name}: reviewed\nat {rest}"):
-            with self.subTest(header=ascii(header[:44])):
-                code, doc, _ = self.call(self.bare() + written_review(self.base).replace(self.other(), header))
-                self.assertEqual((code, doc["outcome"]), (3, "refused"))
-                self.assertIn(self.SECOND, doc["reason"])
-                self.assertEqual((self.path.read_bytes(), self.path.stat().st_mtime_ns), before)
-                self.assertEqual(self.call(self.text(header.replace(self.base, self.head)))[0], 3)
+        name = "[oh-code-review (medium) review]"
+        for header in (self.other(), f"{name} __reviewed at head__ {self.base}", f"{name} **reviewed** at  head {self.base}",
+                       f"[hands-bot review] reviewed at head {self.base}", f"# Review of {self.base}", ""):
+            for first in (self.bare(), f"{self.header}\n\nNo findings.", f"{self.bare()}```\n$ run\nerror\n", self.header + " "):
+                for mark in ("", "\ufeff"):
+                    with self.subTest(header=header[:50], first=first[-12:], mark=ascii(mark)):
+                        code, doc, _ = self.call(first + mark + written_review(self.base).replace(self.other(), header))
+                        self.assertEqual((code, doc["outcome"]), (3, "refused"))
+                        self.assertTrue(doc["reason"].split("nothing is recorded: ", 1)[1].startswith(self.OTHER_END), doc)
+                        self.assertEqual((self.path.read_bytes(), self.path.stat().st_mtime_ns), before)
 
-    def test_a16_a_header_cited_without_its_brackets(self):
-        cited = f"\nThe oh-code-review (medium) review, reviewed at head {self.base}, came first.\n"
-        self.recorded(self.text().replace(self.END, cited + self.END))
+    def test_a16_cut_at_every_place_and_joined_to_a_review_of_another_commit(self):
+        first = self.text()
+        for second in (written_review(self.base), written_review(self.base).replace(self.other(), "")):
+            for cut in range(len(first) + 1):
+                problems = fg.written_review_problems(first[:cut] + second, self.head, "medium", "clean")
+                self.assertTrue(any(p.startswith(self.OTHER_END) for p in problems), (cut, problems))
+        self.refused(first + written_review(self.base), self.OTHER_END, "verdict: more than one VERDICT line")
+
+    def test_a16_the_last_line_does_not_name_the_commit(self):
+        end = self.END
+        for n in (7, 12, len(self.head) - 1):
+            self.refused_for(self.text().replace(end, end.replace(self.head, self.head[:n])), "last line: it names the commit by the abbreviated SHA")
+        self.refused_for(self.text().replace(end, end.replace(self.head, self.base)), self.OTHER_END)
+        for old, new in ((self.head, self.head + "0"), (self.head, self.head + "."), (self.head, self.head + " (final)"),
+                         (self.head, self.head[:6]), (self.head, f"`{self.head}`"), (self.head, f"<{self.head}>"), (self.head, "HEAD"),
+                         (", head ", ", head  "), (", head ", " head "), (", head ", ", Head "), (f", head {self.head}", ""),
+                         (" a test,", " ,"), (f", {CLEAN}", ""), (f", {CLEAN}", f",  {CLEAN}"), (CLEAN, CLEAN.lower()),
+                         (CLEAN, "clean"), (CLEAN, f"**{CLEAN}**"), (CLEAN, CLEAN + "."), (CLEAN, CLEAN + " with notes")):
+            with self.subTest(new=new[-12:]):
+                self.refused_for(self.text().replace(end, end.replace(old, new)), self.LAST)
+
+    def test_a16_the_spellings_of_the_last_line_that_are_read(self):
+        end = self.END
+        for old, new in ((self.head, self.head.upper()), (CLEAN, CLEAN + " \t"), ("a test", "X, head of tools, head 1"),
+                         ("a test", f"X, head {self.base}")):
+            self.recorded(self.text().replace(end, end.replace(old, new)))
+
+    def test_a16_another_reviews_header_is_cited_with_its_brackets(self):
+        other = self.other()
+        for line in (other, f"> {other}", f"The review {other} came first.", f"```\n{other}\n```"):
+            self.recorded(self.text().replace("- None", f"- None\n\n{line}"))
 
     PLACE = "verdict: VERDICT must begin its line, with a blank line before it"
     AFTER = "verdict: a code fence stands after VERDICT"
-    LAST = "attribution: the last line must be: Review: oh-code-review (medium) via <client>"
+    LAST = "last line: it must be: Review: oh-code-review (medium) via <client>, head <full SHA>, READY_FOR_HUMAN_MERGE"
     OWN = f"VERDICT\n{CLEAN}\n"
 
     def test_a17_the_only_verdict_stands_in_a_fenced_block(self):
@@ -443,9 +497,9 @@ class WrittenReview(Repo):
         self.recorded(self.text() + "\n \t\n")
 
     def test_a17_the_attribution_names_another_level(self):
-        self.refused_for(self.text(level="high"), "level: the attribution says high, --level says medium")
+        self.refused_for(self.text(level="high"), "level: the last line says high, --level says medium")
         self.refused_for(self.text(f"[oh-code-review review] reviewed at head {self.head}", level="low"),
-                         "level: the attribution says low, --level says medium")
+                         "level: the last line says low, --level says medium")
 
     def test_a17_fenced_blocks_before_the_verdict(self):
         for block in ("```\nx\n```", "- ```\n  $ run\n  ```", "- x\n\n    ~~~text\n    y\n    ~~~", "> ```\n> z\n> ```", "```code``` is why"):
@@ -457,6 +511,7 @@ class WrittenReview(Repo):
         before = self.path.read_bytes(), self.path.stat().st_mtime_ns
         for text in ("", "prose\n", self.text(verdict=BLOCKER), self.text().replace("VERDICT", " VERDICT"),
                      self.text().replace(self.END, "\n```\n" + self.END), self.text().replace(self.END, ""), self.text(level="high"),
+                     self.text().replace("- None", f"- None\n\n__VERDICT__\n{BLOCKER}"),
                      *(f"{self.bare()}{q} The other review said\r\ufeff\n{self.OWN}{self.END}" for q in ">-")):
             self.assertEqual(self.call(text)[0], 3)
         self.assertEqual(self.run_fg("record-review", "--head", self.head, "--level", "medium", "--verdict", "blocker")[0], 2)
@@ -503,7 +558,7 @@ class WrittenReview(Repo):
         self.recorded("\ufeff" + self.text())
 
     def test_c7_a_byte_order_mark_before_a_later_header(self):
-        self.refused(self.bare() + "\ufeff" + written_review(self.base), self.SECOND)
+        self.refused_for(self.bare() + "\ufeff" + written_review(self.base), self.OTHER_END)
 
     def test_c7_a_byte_order_mark_before_a_verdict_line(self):
         self.refused(self.text() + f"\n\ufeffVERDICT\n{CLEAN}\n", "verdict: more than one VERDICT line")
@@ -550,7 +605,9 @@ class WrittenReview(Repo):
         long = "x" * 200000
         self.assertEqual(self.refused(long + "\n"), shapes[0])
         self.assertEqual(self.refused("\x1b[31mred\x07\x00 secret-text\n"), shapes[0])
-        self.assertEqual(self.refused(written_review(self.base).replace(self.base, f"{self.base} \x1b[31m{long}")), shapes[1])
+        self.assertEqual(self.refused(written_review(self.base).replace(self.base, f"{self.base} \x1b[31m{long}", 1)), shapes[1])
+        last = self.refused_for(self.text().replace(self.END, self.END.replace("a test", f"\x1b[31m{long}") + "secret-text"), self.LAST)
+        self.assertTrue(last.endswith(f"head <full SHA>, {CLEAN}"), last[-80:])
         self.assertNotIn(self.base[:13], shapes[1])  # its first 12 digits only
         reason = self.refused(self.text(verdict="\x1b[31msecret-text"))
         self.assertNotIn("secret-text", reason)
@@ -632,7 +689,7 @@ class Boundary(BoundaryBase):
         self.assertIn("skills dir", p.stderr)  # the command names the installed copy
         self.assertIn("--verdict clean --review-file FILE", p.stderr)
         self.assertIn(f"line 1 is: [oh-code-review (medium) review] reviewed at head {head}", p.stderr)
-        self.assertIn("and whose last line is: Review: oh-code-review (medium) via <client>", p.stderr)
+        self.assertIn(f"and whose last line is: Review: oh-code-review (medium) via <client>, head {head}, {CLEAN}\n", p.stderr)
         self.assertIn("run alone, never chained with another", p.stderr)
 
         p = self.tool("record-review", "--head", head, "--level", "medium", "--verdict", "clean")  # 1.51's call
