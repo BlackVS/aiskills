@@ -422,7 +422,7 @@ class WrittenReview(Repo):
 
     def test_a17_the_attribution_is_not_the_last_line(self):
         for end in ("", self.END + "\nMore.\n", self.END.replace("Review:", " Review:"), self.END.replace("Review:", "> Review:"),
-                    self.END.replace(" via a test", ""), self.END + "\u00a0\n"):
+                    self.END.replace(" via a test", ""), self.END + "\u00a0\n", self.END + "\f\n"):
             with self.subTest(end=ascii(end)):
                 self.refused_for(f"{self.bare()}{self.OWN}{end}", self.LAST)
         self.recorded(self.text() + "\n \t\n")
@@ -441,7 +441,8 @@ class WrittenReview(Repo):
         self.recorded(self.text())
         before = self.path.read_bytes(), self.path.stat().st_mtime_ns
         for text in ("", "prose\n", self.text(verdict=BLOCKER), self.text().replace("VERDICT", " VERDICT"),
-                     self.text().replace(self.END, "\n```\n" + self.END), self.text().replace(self.END, ""), self.text(level="high")):
+                     self.text().replace(self.END, "\n```\n" + self.END), self.text().replace(self.END, ""), self.text(level="high"),
+                     *(f"{self.bare()}{q} The other review said\r\ufeff\n{self.OWN}{self.END}" for q in ">-")):
             self.assertEqual(self.call(text)[0], 3)
         self.assertEqual(self.run_fg("record-review", "--head", self.head, "--level", "medium", "--verdict", "blocker")[0], 2)
         self.assertTrue(self.path.exists())
@@ -496,6 +497,29 @@ class WrittenReview(Repo):
     def test_c7_a_byte_order_mark_before_the_verdict(self):
         self.refused(self.text(verdict="\ufeff" + BLOCKER), f"verdict: the review says {BLOCKER}, --verdict says clean")
         self.recorded(self.text(verdict="\ufeff" + CLEAN))
+
+    def test_c7_a_byte_order_mark_inside_a_line_break(self):
+        for line in ("> The other review said", "- The other review said"):
+            for end in ("\r\ufeff\n", "\r\n\ufeff", "\ufeff\r\n", "\r\ufeff"):
+                with self.subTest(line=line[0], end=ascii(end)):
+                    self.refused_for((self.bare() + line + end + self.OWN + self.END).encode(), self.PLACE)
+
+    def marked_everywhere(self, text, answer):
+        """The rules read TEXT whatever its line ends are and wherever a mark stands; then ANSWER asks the command
+        itself, with a mark between any two characters."""
+        for end in ("\n", "\r\n", "\r"):
+            file = text.replace("\n", end)
+            for i in range(len(file) + 1):
+                marked = self.review_file((file[:i] + "\ufeff" + file[i:]).encode())
+                self.assertEqual(fg.read_review(marked), text, (end, i))
+            answer("\ufeff".join(file).encode())
+
+    def test_c7_a_complete_review_with_a_mark_at_every_place(self):
+        self.marked_everywhere(self.text(), self.recorded)
+
+    def test_c7_a_quoted_verdict_with_a_mark_at_every_place(self):
+        quoted = self.text().replace("\n\nVERDICT", "\n\n> The other review said\nVERDICT")
+        self.marked_everywhere(quoted, lambda file: self.refused_for(file, self.PLACE))
 
     def test_c8_every_form_and_level(self):
         for level in fg.LEVELS:

@@ -2034,6 +2034,19 @@ def read_record(path):
     return doc if isinstance(doc, dict) else None
 
 
+def read_review(path):
+    """The text of the review file that every rule reads. The order is fixed: decoded with its line ends as
+    they are, then without byte order marks (a Windows shell writes one; files joined into one carry it
+    further down), then LF for every line end. A mark between CR and LF would else make a blank line."""
+    try:
+        text = pathlib.Path(path).read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise vd.UsageError("the review file is not UTF-8 text")
+    except OSError:
+        raise vd.UsageError("the review file cannot be read")
+    return text.replace("\ufeff", "").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def blank(line):
     """Whether Markdown reads LINE as a blank one: no other white space counts."""
     return not line.strip(" \t")
@@ -2098,8 +2111,7 @@ def record_review(args, run):
         raise vd.UsageError("record-review needs the written review of the commit: --review-file FILE "
                             "(write the review's result to a file first, then run record-review alone)")
     head = full_sha(run, args.head, args.repo)
-    # A Windows shell writes a byte order mark before the text; files joined into one carry it further down.
-    text = read_text(args.review_file, "review file").replace("\ufeff", "")
+    text = read_review(args.review_file)
     problems = written_review_problems(text, head, args.level, args.verdict) if text.strip() else ["the file is empty"]
     if problems:
         raise Refused(f"the review file is not the written review of {head[:12]}, so nothing is recorded: " + "; ".join(problems))
