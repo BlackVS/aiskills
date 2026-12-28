@@ -304,8 +304,7 @@ class WordsBoundary(BoundaryBase):
         f.write_text(f"group-zorbex {LINE}\n", encoding="utf-8", newline="\n")
         self.git("add", "--", "kel-tarn.txt")
         self.head = self.commit(f"add notes\n\n{LINE} vexhub")
-        self.assertEqual(self.tool("record-review", "--head", self.head, "--level", "medium",
-                                   "--verdict", "clean").returncode, 0)
+        self.assertEqual(self.tool(*self.record_args(self.head)).returncode, 0)
 
     def git_push(self, *args, env=None):
         p = self.git_in(self.work, "push", "--verbose", *args, check=False, env=env)
@@ -325,8 +324,7 @@ class WordsBoundary(BoundaryBase):
                 f.write_text(f"{text} {LINE}\n", encoding="utf-8", newline="\n")
                 self.git("add", "--", f.name)
                 head = self.commit(f"add {name}")
-                self.assertEqual(self.tool("record-review", "--head", head, "--level", "medium",
-                                           "--verdict", "clean").returncode, 0)
+                self.assertEqual(self.tool(*self.record_args(head)).returncode, 0)
                 p = self.git_push("origin", f"HEAD:refs/heads/{name}")
                 self.assertNotEqual(p.returncode, 0, p.stderr)
                 self.assertIn(f"a private word in commit {head} {name}.txt:1", p.stderr)
@@ -381,7 +379,7 @@ class WordsBoundary(BoundaryBase):
         self.assertIn("private-words", self.records_text())
         self.assertEqual(leaks(self.records_text()), [])
         head = self.commit(f"more {LINE} for zorbex")
-        self.assertEqual(self.tool("record-review", "--head", head, "--level", "medium", "--verdict", "clean").returncode, 0)
+        self.assertEqual(self.tool(*self.record_args(head)).returncode, 0)
         p = self.git_push("origin", "HEAD:refs/heads/feat", env=dict(self.env, **{fg.SKIP_VAR: "zorbex said so"}))
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual(leaks(self.records_text()), [])

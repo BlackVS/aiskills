@@ -1475,6 +1475,27 @@ def session_link(line):
     return bool(SESSION_URL.search(line) or SESSION_TRAILER.match(line))
 
 
+def read_verdict(lines):
+    """(verdict, None, line) of a review's one VERDICT line, or (None, why not, line or None)."""
+    verdicts = [i for i, l in enumerate(lines) if VERDICT_LINE.fullmatch(l)]
+    lookalikes = [i for i, l in enumerate(lines) if i not in verdicts and VERDICT_LOOKALIKE.match(l)]
+    if lookalikes:
+        n = lookalikes[0] + 1
+        return None, f"line {n} is not a VERDICT line: write VERDICT alone on its line and the verdict alone on the next", n
+    if not verdicts:
+        return None, "no VERDICT line", None
+    if len(verdicts) > 1:
+        return None, "more than one VERDICT line (lines " + ", ".join(str(i + 1) for i in verdicts) + ")", verdicts[1] + 1
+    i = verdicts[0] + 1
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    value = lines[i].strip() if i < len(lines) else ""
+    if value not in VERDICTS:
+        return (None, "the line after VERDICT must hold only one of " + ", ".join(VERDICTS),
+                i + 1 if i < len(lines) else verdicts[0] + 1)
+    return value, None, i + 1
+
+
 def review_checks(text, header, verdict_re, deny):
     """The checks of a review text before it is posted: [{name, status, detail?, line?}]. HEADER is
     the configured pattern of the review being posted, VERDICT_RE verify-delivery's READY pattern,
@@ -1501,27 +1522,10 @@ def review_checks(text, header, verdict_re, deny):
         sha = m.group("sha").lower()
         check("header")
 
-    verdicts = [i for i, l in enumerate(lines) if VERDICT_LINE.fullmatch(l)]
-    lookalikes = [i for i, l in enumerate(lines) if i not in verdicts and VERDICT_LOOKALIKE.match(l)]
-    if lookalikes:
-        n = lookalikes[0] + 1
-        check("verdict", f"line {n} is not a VERDICT line: write VERDICT alone on its line and the verdict alone on the next", n)
-    elif len(verdicts) != 1:
-        check("verdict", "no VERDICT line" if not verdicts else
-              "more than one VERDICT line (lines " + ", ".join(str(i + 1) for i in verdicts) + ")",
-              verdicts[1] + 1 if len(verdicts) > 1 else None)
-    else:
-        i = verdicts[0] + 1
-        while i < len(lines) and not lines[i].strip():
-            i += 1
-        value = lines[i].strip() if i < len(lines) else ""
-        if value not in VERDICTS:
-            check("verdict", "the line after VERDICT must hold only one of " + ", ".join(VERDICTS),
-                  i + 1 if i < len(lines) else verdicts[0] + 1)
-        elif value == VERDICTS[0] and not verdict_re.search(text):
-            check("verdict", "the delivery check's verdict pattern does not read this verdict", i + 1)
-        else:
-            check("verdict")
+    value, why, line = read_verdict(lines)
+    if value == VERDICTS[0] and not verdict_re.search(text):
+        why = "the delivery check's verdict pattern does not read this verdict"
+    check("verdict", why, line if why else None)
 
     a = ATTRIBUTION.search(text)
     level = LEVEL.match(first)
@@ -1967,6 +1971,12 @@ def check_words(args, env, run):
 ZERO_SHA = "0" * 40
 LEVELS = ("low", "medium", "high", "max", "ultra")  # a record counts from medium up
 SKIP_VAR = "AISKILLS_PRE_PUSH_SKIP"
+RECORD_VERDICT = {"clean": VERDICTS[0], "blocker": VERDICTS[1]}  # what the written review says for each --verdict
+# Line 1 of a pre-push review: verify-delivery's local forms at every level, and nothing glued to the SHA.
+RECORD_HEADER = re.compile(r"\[oh-code-review(?: \((?P<a>low|medium|high|max|ultra)\) review| (?P<b>low|medium|high|max|ultra)"
+                           r"| review)\] reviewed at head (?P<sha>[0-9a-fA-F]{7,})(?:\s.*)?")
+ANY_HEADER = re.compile(r"[ \t]*\[[^\]]*\][ \t]+reviewed at head\b")  # any reviewer's, in any spelling
+VERDICT_ALONE = re.compile(VERDICT_LINE.pattern + "$")
 HOOK_MARKER = "# aiskills pre-push review gate: written by forge_gates.py install-hook"
 
 
@@ -2021,8 +2031,47 @@ def read_record(path):
     return doc if isinstance(doc, dict) else None
 
 
+def written_review_problems(text, head, level, verdict):
+    """Why TEXT is not the written review of HEAD at LEVEL with VERDICT; empty when it is. A problem
+    repeats nothing of TEXT but the first digits of the SHA it names, a level and a verdict word."""
+    lines = text.splitlines()
+    problems = []
+    m = RECORD_HEADER.fullmatch(lines[0])
+    sha = m.group("sha").lower() if m else ""
+    if not m or len(sha) > len(head):
+        problems.append("header: line 1 is not the header of a written review, for example "
+                        "[oh-code-review (medium) review] reviewed at head <full SHA>")
+    elif len(sha) < len(head):
+        problems.append(f"header: it names the commit by the abbreviated SHA {sha[:12]}: name its full SHA")
+    elif sha != head:
+        problems.append(f"header: it names another commit ({sha[:12]})")
+    if len(owner_lines(text, ANY_HEADER)) > 1:
+        problems.append("header: the file holds a second review header: one file is one review")
+    named = m and (m.group("a") or m.group("b"))
+    if named and named != level:
+        problems.append(f"level: the header says {named}, --level says {level}")
+    value, why, _ = read_verdict(lines)
+    if value and not owner_lines(text, VERDICT_ALONE):
+        why = "the only VERDICT line stands in a fenced block: the review itself has none"
+    elif value == VERDICTS[2]:
+        why = f"{value}: no review ran, so there is none to record"
+    elif value and value != RECORD_VERDICT[verdict]:
+        why = f"the review says {value}, --verdict says {verdict}"
+    if why:
+        problems.append(f"verdict: {why}")
+    return problems
+
+
 def record_review(args, run):
+    if args.review_file is None:
+        raise vd.UsageError("record-review needs the written review of the commit: --review-file FILE "
+                            "(write the review's result to a file first, then run record-review alone)")
     head = full_sha(run, args.head, args.repo)
+    text = read_text(args.review_file, "review file")
+    text = text[1:] if text.startswith("\ufeff") else text  # a Windows shell writes a byte order mark
+    problems = written_review_problems(text, head, args.level, args.verdict) if text.strip() else ["the file is empty"]
+    if problems:
+        raise Refused(f"the review file is not the written review of {head[:12]}, so nothing is recorded: " + "; ".join(problems))
     record = {"head": head, "level": args.level, "verdict": args.verdict, "time": now(),
               "tool": "forge_gates.py record-review"}
     path = records_dir(run, args.repo) / f"{head}.json"
@@ -2260,6 +2309,9 @@ def build_parser():
     rr.add_argument("--level", required=True, choices=LEVELS, help="the review's level; the hook counts medium and above")
     rr.add_argument("--verdict", required=True, choices=("clean", "blocker"),
                     help="clean: every finding fixed or waived; blocker: a finding stands")
+    rr.add_argument("--review-file", metavar="FILE",
+                    help="required: the written review of that commit. Line 1 is its header, with the full SHA; its "
+                         "VERDICT is READY_FOR_HUMAN_MERGE for clean, RETURN_TO_IMPLEMENTATION for blocker")
     rr.add_argument("--repo", metavar="DIR", help="the repository (default: the current directory)")
     pp = sub.add_parser("pre-push", allow_abbrev=False,
                         help="git's pre-push hook: reads git's lines on stdin; the hook install-hook writes runs it")
@@ -2299,10 +2351,12 @@ def pre_push_summary(doc):
             lines.append(f"pre-push review gate: {r['ref']} at {r['head']} is refused: {r['detail']}.")
         elif r["status"] == "refused":
             lines += [f"pre-push review gate: {r['ref']} at {r['head']} is refused: {r['detail']}.",
-                      "  Run the medium review of this head, fix or have waived every finding, then record it:",
+                      "  Run the medium review of this head, fix or have waived every finding, and write its result to a file",
+                      f"  whose line 1 is: [oh-code-review (medium) review] reviewed at head {r['head']}",
+                      "  Then record it with this command, run alone, never chained with another:",
                       f'    "{pathlib.Path(sys.executable).resolve().as_posix()}" "{pathlib.Path(__file__).resolve().as_posix()}" '
                       f"record-review --head {r['head']} "
-                      "--level medium --verdict clean",
+                      "--level medium --verdict clean --review-file FILE",
                       "  A record binds to one commit: after an amend, a rebase or an update from the base, "
                       "review the new head and record it."]
         elif r["status"] == "skipped":

@@ -32,7 +32,7 @@ names the skill to install.
     python3 scripts/forge_gates.py post-review --pr PR --body-file FILE [--deny-file FILE] [--dry-run]
     python3 scripts/forge_gates.py check-links [--commits RANGE]... [--file FILE]...
     python3 scripts/forge_gates.py check-words [--commits RANGE]... [--tree [DIR]] [--words FILE]
-    python3 scripts/forge_gates.py record-review --head SHA --level medium --verdict clean|blocker
+    python3 scripts/forge_gates.py record-review --head SHA --level medium --verdict clean|blocker --review-file FILE
     python3 scripts/forge_gates.py install-hook [--repo DIR] [--shared-hooks-path]
     python3 scripts/forge_gates.py uninstall-hook [--repo DIR]
 
@@ -606,13 +606,33 @@ forge, token or pull request, and nothing it writes is committed or pushed.
   is gone, the hook refuses every push and says how to reinstall or remove
   it.
 - **`uninstall-hook`** removes only the hook `install-hook` wrote.
-- **`record-review --head SHA --level LEVEL --verdict clean|blocker`** is the
-  last step of the pre-push review. It writes `<sha>.json` under
+- **`record-review --head SHA --level LEVEL --verdict clean|blocker
+  --review-file FILE`** is the last step of the pre-push review. Run it only
+  after the review's result is written out in the session, and as a command of
+  its own: never chained with another command, the push included. First write
+  the result to a file, in the review format of `oh-code-review`, outside the
+  repository or at a path git ignores:
+
+      [oh-code-review (medium) review] reviewed at head <full SHA>
+      ... the findings ...
+
+      VERDICT
+      READY_FOR_HUMAN_MERGE
+
+  It records nothing unless line 1 of the file is this header (at any level)
+  and names the commit by its full SHA, a level the header names is `--level`,
+  and the file's one `VERDICT` agrees with `--verdict`:
+  `READY_FOR_HUMAN_MERGE` for `clean`, `RETURN_TO_IMPLEMENTATION` for
+  `blocker`. One file is one review. A file that fails is refused with exit 3
+  and the reason, and an earlier record of the commit stays as it was.
+
+  It writes `<sha>.json` under
   `aiskills/pre-push/` in the repository's common git directory, which every
   worktree shares and `git status` never shows. The record binds to one
   commit: after an amend, a rebase or an update from the base, the new head
-  is reviewed and recorded again. An agent records its own review, so the
-  record keeps the order, not proof that the review was done well.
+  is reviewed and recorded again. An agent writes and records its own review,
+  so the record shows that a written review of the commit existed, not that
+  the review was done well.
 - **`pre-push REMOTE [URL]`** is what the hook runs, with git's lines on
   stdin. For each pushed branch whose head adds commits the remote lacks,
   the head needs a record at level medium or above with the verdict
@@ -622,8 +642,8 @@ forge, token or pull request, and nothing it writes is committed or pushed.
   message, the new commits' messages, their added lines and their added
   paths. Deletions, tags and pushes that add no commit (a new branch at a
   commit the remote holds) need no review record. A tag is still read: the
-  commits it adds for session links, and it is checked for words. A refusal for a missing review names the head and the exact
-  `record-review` command; a refusal for a word names the commit and its
+  commits it adds for session links, and it is checked for words. A refusal for a missing review names the head and the
+  `record-review` command, with the review file to fill in; a refusal for a word names the commit and its
   place. Exit 0 lets the push go, 3 refuses it.
 
 **The one-time skip is a person's, never an agent's.**
@@ -722,7 +742,7 @@ What the check does not do:
 | `post-review` | posted, or would post (`--dry-run`) | refused | the forge refused or did not answer | usage error, or the token may not comment |
 | `check-links` | clean | a session link found | (none) | usage error |
 | `check-words` | clean, or off (no word file) | a private word found | (none) | usage error (no input, an unreadable word file) |
-| `record-review` | recorded | (none) | (none) | usage error (not a commit of the repository) |
+| `record-review` | recorded | refused: the file is not the written review of that commit | (none) | usage error (no `--review-file`, an unreadable file, not a commit of the repository) |
 | `pre-push` | the push may go | refused: a head without a clean record, a session link, or a private word on a public remote | (none) | usage error |
 | `install-hook`, `uninstall-hook` | installed, updated, removed, or absent | refused: a hook it did not write, or a shared hooks path without the flag | (none) | usage error |
 

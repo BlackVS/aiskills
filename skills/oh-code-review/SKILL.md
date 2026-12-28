@@ -365,9 +365,15 @@ before the push.
 
 Where the repository has the `forge-gates` pre-push hook (`forge_gates.py
 install-hook`), the last step of a pre-push review is its record:
-`forge_gates.py record-review --head <sha> --level medium --verdict clean`,
-or `--verdict blocker` while a finding stands. Record only a review that ran,
-of the head about to be pushed. At the pre-merge level, name in the findings
+`forge_gates.py record-review --head <sha> --level medium --verdict clean
+--review-file <file>`, or `--verdict blocker` while a finding stands. First
+write the review's result out, in the output format, and save it to that file.
+Its first line is
+`[oh-code-review (medium) review] reviewed at head <full SHA>`, and its
+`VERDICT` is `READY_FOR_HUMAN_MERGE` for `clean`, `RETURN_TO_IMPLEMENTATION`
+for `blocker`. Only then run `record-review`, as a command of its own, never
+chained with another. Record only a review that ran, of the head about to be
+pushed. At the pre-merge level, name in the findings
 every push of the range that skipped the gate (`check-links` lists them
 under `skips`).
 

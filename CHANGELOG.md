@@ -9,6 +9,33 @@ content fixes inside existing skills. The current version is in `VERSION`.
 
 ## [Unreleased]
 
+### Changed
+
+- **`forge_gates.py record-review` needs the written review of the commit.**
+  Until now it recorded a pre-push review on the caller's word. It now takes
+  the review as a file and records nothing when the file is missing, is not a
+  review of that commit, has no verdict, or disagrees with `--level` or
+  `--verdict`. The refusal says which (exit 3; exit 2 when no readable file is
+  given).
+
+  **What you must change:** every saved call without `--review-file` now fails.
+  After the medium pre-push review, write its result to a file outside the
+  repository, or at a path git ignores. Its first line is
+  `[oh-code-review (medium) review] reviewed at head <full SHA>`, and it holds
+  `VERDICT` alone on a line and `READY_FOR_HUMAN_MERGE` on the next
+  (`RETURN_TO_IMPLEMENTATION` for `--verdict blocker`). Then run this on its
+  own, never chained with another command:
+
+  ```sh
+  python3 <skills>/forge-gates/scripts/forge_gates.py record-review --head <full SHA> --level medium --verdict clean --review-file <file>
+  ```
+
+  Records written by an earlier release stay valid for their commits, and an
+  installed hook needs no new `install-hook`. The hook decides as before; its
+  refusal prints the new call. The skill texts of `forge-gates` and
+  `oh-code-review` and the review gates block now say to run the command
+  alone, after the review's result is written out.
+
 ## [1.51.1] - 2026-12-13
 
 **Before upgrading:** bring the aimem clients to v0.20.0 or later. Unlike

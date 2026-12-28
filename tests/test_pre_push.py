@@ -14,6 +14,15 @@ ZERO = "0" * 40
 TRAILER = "Claude-Session: https://claude.ai/code/session_01ABCDEFGHIJKLMNOPQRSTUVWX"
 
 
+CLEAN, BLOCKER = "READY_FOR_HUMAN_MERGE", "RETURN_TO_IMPLEMENTATION"
+
+
+def written_review(head, level="medium", verdict="clean"):
+    """The text of a pre-push review of HEAD, as record-review reads it."""
+    return (f"[oh-code-review ({level}) review] reviewed at head {head}\n\nCURRENT OBJECTIVE\nA change.\n\nBLOCKERS\n- None\n\n"
+            f"VERDICT\n{CLEAN if verdict == 'clean' else BLOCKER}\n\nReview: oh-code-review ({level}) via a test\n")
+
+
 @unittest.skipUnless(shutil.which("git"), "no git")
 class Repo(unittest.TestCase):
     """A work repository whose origin is a local bare repository holding its main."""
@@ -62,8 +71,18 @@ class Repo(unittest.TestCase):
                        stdin=io.StringIO(stdin))
         return code, json.loads(out.getvalue()), err.getvalue()
 
+    def review_file(self, text):
+        path = self.tmp / "review.md"
+        path.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+        return str(path)
+
+    def record_args(self, head, level="medium", verdict="clean"):
+        """record-review's arguments for a correct written review of HEAD (any name git resolves)."""
+        review = self.review_file(written_review(self.git("rev-parse", head), level, verdict))
+        return ("record-review", "--head", head, "--level", level, "--verdict", verdict, "--review-file", review)
+
     def record(self, head, level="medium", verdict="clean"):
-        code, doc, _ = self.run_fg("record-review", "--head", head, "--level", level, "--verdict", verdict)
+        code, doc, _ = self.run_fg(*self.record_args(head, level, verdict))
         self.assertEqual(code, 0, doc)
         return doc
 
@@ -189,8 +208,205 @@ class PrePushCheck(Repo):
         doc = self.record("HEAD")
         self.assertEqual(doc["record"]["head"], head)
         self.assertEqual(self.git("status", "--porcelain", "--ignored"), "")
-        code, doc, _ = self.run_fg("record-review", "--head", "no-such-rev", "--level", "medium", "--verdict", "clean")
+        code, doc, _ = self.run_fg("record-review", "--head", "no-such-rev", "--level", "medium", "--verdict", "clean",
+                                   "--review-file", self.review_file(written_review(head)))
         self.assertEqual((code, doc["error"]["kind"]), (2, "usage"))
+        self.assertIn("no-such-rev is not a commit", doc["error"]["message"])
+
+
+class WrittenReview(Repo):
+    """record-review writes the record only for a written review of the commit. Each test is a row, or
+    rows, of the table in the pull request that brought --review-file (A: the file, B: the head,
+    C: the header's spellings, D: what a refusal repeats)."""
+
+    def setUp(self):
+        super().setUp()
+        self.head = self.commit()
+        self.header = f"[oh-code-review (medium) review] reviewed at head {self.head}"
+        self.path = self.records() / f"{self.head}.json"
+
+    def call(self, text, level="medium", verdict="clean", head=None):
+        return self.run_fg("record-review", "--head", head or self.head, "--level", level, "--verdict", verdict,
+                           "--review-file", self.review_file(text))
+
+    def refused(self, text, *says, **kw):
+        """TEXT is refused with exit 3 and each of SAYS; no record is written and the hook refuses the push."""
+        code, doc, err = self.call(text, **kw)
+        self.assertEqual((code, doc["outcome"]), (3, "refused"), doc)
+        for word in says:
+            self.assertIn(word, doc["reason"])
+            self.assertIn(word, err)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.pre_push(self.push_line(self.head))[0], 3)
+        return doc["reason"]
+
+    def usage(self, says, *argv):
+        code, doc, err = self.run_fg("record-review", "--head", self.head, "--level", "medium", "--verdict", "clean", *argv)
+        self.assertEqual((code, doc["outcome"], doc.get("error", {}).get("kind")), (2, "error", "usage"))
+        self.assertIn(says, doc["error"]["message"])
+        self.assertIn(says, err)
+        self.assertFalse(self.path.exists())
+
+    def recorded(self, text, level="medium", verdict="clean", head=None):
+        self.path.unlink(missing_ok=True)
+        code, doc, _ = self.call(text, level, verdict, head)
+        self.assertEqual((code, doc["outcome"]), (0, "recorded"), doc)
+        record = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(record), ["head", "level", "time", "tool", "verdict"])  # the shape of 1.51
+        self.assertEqual((record["head"], record["level"], record["verdict"]), (self.head, level, verdict))
+
+    def text(self, header=None, verdict=CLEAN):
+        return f"{header or self.header}\n\nBLOCKERS\n- None\n\nVERDICT\n{verdict}\n"
+
+    def test_a1_no_review_file(self):
+        self.usage("--review-file FILE")
+
+    def test_a2_a_file_that_cannot_be_read(self):
+        for path in (self.tmp / "absent.md", self.tmp):
+            self.usage("the review file cannot be read", "--review-file", str(path))
+
+    def test_a3_a_file_that_is_not_utf8(self):
+        self.usage("the review file is not UTF-8 text", "--review-file", self.review_file(self.text().encode("utf-16")))
+
+    def test_a4_an_empty_or_blank_file(self):
+        for text in ("", " \n\t\n", "\ufeff\n"):
+            self.refused(text, "the file is empty")
+
+    def test_a5_line_1_is_no_review_header(self):
+        for text in ("Looks good to me.\n", "\n" + self.text(), self.text(f"[hands-bot review] reviewed at head {self.head}"),
+                     self.text("[oh-code-review (medium) review] reviewed at head HEAD"),
+                     self.text(f"[oh-code-review (medium) review] reviewed at head {self.head[:6]}")):
+            self.refused(text, "header: line 1 is not the header of a written review")
+        self.refused("Looks good to me.\n", "header: ", "verdict: no VERDICT line")  # both are named
+
+    def test_a6_a_review_of_another_commit(self):
+        self.refused(written_review(self.base), f"header: it names another commit ({self.base[:12]})")
+
+    def test_a7_an_abbreviated_sha(self):
+        for n in (7, 12, len(self.head) - 1):
+            self.refused(written_review(self.head[:n]), "header: it names the commit by the abbreviated SHA")
+
+    def test_a8_no_verdict_line(self):
+        self.refused(f"{self.header}\n\nBLOCKERS\n- None\n", "verdict: no VERDICT line")
+
+    def test_a9_a_verdict_in_another_layout_twice_or_unknown(self):
+        for line in (f"VERDICT: {CLEAN}", f"**VERDICT**\n{CLEAN}", f"## VERDICT\n{CLEAN}", f"> VERDICT\n{CLEAN}"):
+            self.refused(f"{self.header}\n\n{line}\n", "verdict: line 3 is not a VERDICT line")
+        self.refused(self.text() + f"\nVERDICT\n{CLEAN}\n", "verdict: more than one VERDICT line")
+        for value in ("clean", CLEAN.lower(), f"{CLEAN} with notes", ""):
+            self.refused(self.text(verdict=value), "verdict: the line after VERDICT must hold only one of")
+
+    def test_a10_a_clean_review_is_recorded_and_the_hook_accepts_the_push(self):
+        self.recorded(self.text())
+        self.assertEqual(self.pre_push(self.push_line(self.head))[0], 0)
+
+    def test_a11_a_review_with_a_blocker_is_recorded_as_one(self):
+        self.recorded(self.text(verdict=BLOCKER), verdict="blocker")
+        code, doc, _ = self.pre_push(self.push_line(self.head))
+        self.assertEqual(code, 3)
+        self.assertIn("found a blocker", doc["refs"][0]["detail"])
+
+    def test_a12_the_file_and_the_verdict_option_disagree(self):
+        self.refused(self.text(verdict=BLOCKER), f"verdict: the review says {BLOCKER}, --verdict says clean")
+        self.refused(self.text(), f"verdict: the review says {CLEAN}, --verdict says blocker", verdict="blocker")
+
+    def test_a13_a_review_that_could_not_run(self):
+        for verdict in ("clean", "blocker"):
+            self.refused(self.text(verdict="REVIEW_COULD_NOT_RUN"), "verdict: REVIEW_COULD_NOT_RUN: no review ran", verdict=verdict)
+
+    def test_a14_the_header_level_differs_from_the_level_option(self):
+        self.refused(written_review(self.head, "low"), "level: the header says low, --level says medium")
+        self.refused(self.text(f"[oh-code-review medium] reviewed at head {self.head}"),
+                     "level: the header says medium, --level says high", level="high")
+
+    def test_a15_a_header_without_a_level(self):
+        for level in ("medium", "high"):
+            self.recorded(self.text(f"[oh-code-review review] reviewed at head {self.head}"), level)
+
+    def test_a16_two_reviews_in_one_file(self):
+        bare = f"{self.header}\n\nBLOCKERS\n- None\n\n"  # the first review, with no verdict of its own
+        second = "header: the file holds a second review header"
+        self.refused(self.text() + written_review(self.base), second, "verdict: more than one VERDICT line")
+        self.refused(self.text() + f"[oh-code-review (high) review] reviewed at head {self.base}\n", second)
+        self.refused(bare + written_review(self.base), second)  # the one verdict is the other commit's
+        self.refused(bare + written_review(self.base).replace("oh-code-review (medium)", "hands-bot"), second)
+        # A header that is quoted, or stands in a fenced block, is no second review.
+        self.recorded(self.text() + f"> {self.header}\n\n```\n{self.header}\n```\n")
+
+    def test_a17_the_only_verdict_stands_in_a_fenced_block(self):
+        bare = f"{self.header}\n\nBLOCKERS\n- None\n\n"
+        for fence in ("```", "~~~~"):
+            self.refused(f"{bare}{fence}\nVERDICT\n{CLEAN}\n{fence}\n", "verdict: the only VERDICT line stands in a fenced block")
+        self.refused(self.text() + f"```\nVERDICT\n{BLOCKER}\n```\n", "verdict: more than one VERDICT line")
+
+    def test_a_refusal_leaves_an_earlier_record_as_it_was(self):
+        self.recorded(self.text())
+        before = self.path.read_bytes(), self.path.stat().st_mtime_ns
+        for text in ("", "prose\n", self.text(verdict=BLOCKER)):
+            self.assertEqual(self.call(text)[0], 3)
+        self.assertEqual(self.run_fg("record-review", "--head", self.head, "--level", "medium", "--verdict", "blocker")[0], 2)
+        self.assertTrue(self.path.exists())
+        self.assertEqual((self.path.read_bytes(), self.path.stat().st_mtime_ns), before)
+        self.assertEqual([p.name for p in self.records().iterdir()], [self.path.name])
+
+    def test_a_record_of_an_earlier_release_stays_valid(self):
+        self.records().mkdir(parents=True)
+        self.path.write_text(json.dumps({"head": self.head, "level": "medium", "verdict": "clean", "time": "2026-11-24T11:02:27Z",
+                                         "tool": "forge_gates.py record-review"}, indent=2) + "\n", encoding="utf-8")
+        self.assertEqual(self.pre_push(self.push_line(self.head))[0], 0)
+
+    def test_b1_to_b3_the_head_by_any_name_git_resolves(self):
+        self.recorded(self.text(), head="HEAD")  # on a branch
+        self.git("checkout", "-q", "--detach")
+        self.recorded(self.text(), head="HEAD")
+        self.git("branch", "feat", self.head)
+        self.git("checkout", "-q", "main")
+        self.commit("later")  # the reviewed commit is not checked out any more
+        for name in (self.head, self.head[:10], "feat"):
+            self.recorded(self.text(), head=name)
+        self.path.unlink()
+        self.refused(self.text(), "header: it names another commit", head="HEAD")
+
+    def test_c1_the_sha_in_upper_or_mixed_case(self):
+        for sha in (self.head.upper(), self.head[:20].upper() + self.head[20:]):
+            self.recorded(self.text(f"[oh-code-review (medium) review] reviewed at head {sha}"))
+
+    def test_c2_c3_whitespace_and_words_after_the_sha(self):
+        for tail in ("  ", "\t", " (main..HEAD)"):
+            self.recorded(self.text(self.header + tail))
+        self.recorded(self.text().replace("\n", "\r\n"))
+
+    def test_c4_spaces_before_or_inside_the_header(self):
+        for header in (" " + self.header, self.header.replace("at head ", "at head  "), self.header.replace("] ", "]  ", 1)):
+            self.refused(self.text(header), "header: line 1 is not the header")
+
+    def test_c5_c6_characters_joined_to_the_sha(self):
+        for tail in ("a", "0" * 24, "-x", ".", "/x", "g"):
+            self.refused(self.text(self.header + tail), "header: line 1 is not the header")
+
+    def test_c7_a_byte_order_mark(self):
+        self.recorded("\ufeff" + self.text())
+
+    def test_c8_every_form_and_level(self):
+        for level in fg.LEVELS:
+            self.recorded(self.text(f"[oh-code-review ({level}) review] reviewed at head {self.head}"), level)
+            self.recorded(self.text(f"[oh-code-review {level}] reviewed at head {self.head}"), level)
+
+    def test_c9_a_level_that_does_not_exist(self):
+        for form in ("(extreme) review", "extreme", "(MEDIUM) review", "() review"):
+            self.refused(self.text(f"[oh-code-review {form}] reviewed at head {self.head}"), "header: line 1 is not the header")
+
+    def test_d1_a_refusal_repeats_no_other_text_of_the_file(self):
+        shapes = [self.refused("prose\n"), self.refused(written_review(self.base))]
+        long = "x" * 200000
+        self.assertEqual(self.refused(long + "\n"), shapes[0])
+        self.assertEqual(self.refused("\x1b[31mred\x07\x00 secret-text\n"), shapes[0])
+        self.assertEqual(self.refused(written_review(self.base).replace(self.base, f"{self.base} \x1b[31m{long}")), shapes[1])
+        self.assertNotIn(self.base[:13], shapes[1])  # its first 12 digits only
+        reason = self.refused(self.text(verdict="\x1b[31msecret-text"))
+        self.assertNotIn("secret-text", reason)
+        self.assertNotIn("\x1b", reason)
+        self.assertNotIn("review.md", reason)
 
 
 class Install(Repo):
@@ -265,8 +481,14 @@ class Boundary(BoundaryBase):
         self.assertNotEqual(p.returncode, 0, p.stderr)
         self.assertIn(f"record-review --head {head}", p.stderr)
         self.assertIn("skills dir", p.stderr)  # the command names the installed copy
+        self.assertIn("--verdict clean --review-file FILE", p.stderr)
+        self.assertIn(f"line 1 is: [oh-code-review (medium) review] reviewed at head {head}", p.stderr)
+        self.assertIn("run alone, never chained with another", p.stderr)
 
-        self.assertEqual(self.tool("record-review", "--head", head, "--level", "medium", "--verdict", "clean").returncode, 0)
+        p = self.tool("record-review", "--head", head, "--level", "medium", "--verdict", "clean")  # 1.51's call
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertNotEqual(self.push().returncode, 0)
+        self.assertEqual(self.tool(*self.record_args(head)).returncode, 0)
         p = self.push()
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.git_in(self.tmp, "--git-dir", str(self.remote), "rev-parse", "feat").stdout.strip(), head)
