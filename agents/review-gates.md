@@ -193,7 +193,10 @@ Rules:
 - Where the `forge-gates` pre-push hook is installed (`forge_gates.py
   install-hook`), git refuses a push whose head has no clean review recorded
   at medium or above; the reviewer records it with `forge_gates.py
-  record-review` as the last step of the pre-push review. Only a person may
+  record-review --review-file <file>` as the last step of the pre-push
+  review. The file is the written review, whose header names that head by its
+  full SHA. The command is run on its own, never chained with another, and
+  only after the review's result is written out. Only a person may
   skip it, for one push, with the reason inline:
   `AISKILLS_PRE_PUSH_SKIP="<reason>" git push ...`. An agent never sets
   that variable, nobody `export`s it, and the next review names every
