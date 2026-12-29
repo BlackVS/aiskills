@@ -41,9 +41,11 @@ The way into a review. The first three rules below come from a trial of
 the process in four projects, where the external reviewer returned a pull
 request with a blocker after one or two local READY reviews on more than
 thirty pull requests; three of the projects came to the same rules on their
-own. The five after them come from the pull requests returned most often
+own. The six after them come from the pull requests returned most often
 since, one of them eight times, each time after two local READY reviews: in
-each, the changed code was a guard.
+each, the changed code was a guard. The two of them that stop on repeated
+returns were set anew after a count of 131 merged pull requests, in which a
+third return was not rare.
 
 - **The bounds before the work.** For a task on a sensitive surface, and
   for a task of size M and up, the threat model and the bounds are written
@@ -115,11 +117,26 @@ each, the changed code was a guard.
   reason. A place a
   reviewer notices and does not cover is tried then, not postponed to a
   follow-up.
-- **The third return asks for the method.** At the third external return of
-  a pull request, and at every return after it, the scope owner is asked
-  which method continues, not whether one more round is allowed: split the
-  task, change the approach (for example, read the input once at the
-  boundary instead of at each use), or accept the risk. The owner's
+- **Two returns on the same criterion stop for a re-read.** When two
+  external returns in a row are about the same criterion or the same kind of
+  finding, the scope owner stops before the next disposition and re-reads
+  that criterion and the method: can the criterion be closed as it is
+  written, and is the evidence it asks for this task's own or another
+  task's? For example, a table or an inventory is returned a second time for
+  a missing row: the question is then whether the list can be complete at
+  all, not only which row to add. At this stop the scope owner may, by its
+  own decision, move a criterion with an open input out of the pull request
+  into a task of its own, and reports to the person at once what was moved,
+  where and why. An input is open when it does not reduce to a finite table,
+  for example "whatever JSON a provider answers". Every other change of a
+  criterion, an outcome or a non-goal is the person's: the scope owner goes
+  to the person where the answer needs one, and otherwise continues without
+  asking.
+- **The fourth return asks for the method.** At the fourth external return
+  of a pull request, whatever its content, and at every return after it, the
+  person is asked which method continues, not whether one more round is
+  allowed: split the task, change the approach (for example, read the input
+  once at the boundary instead of at each use), or accept the risk. The owner's
   `OWNER-ROUNDS:` line for a compound-fault state (`oh-code-review`,
   `references/dispositions.md`) is one such answer.
 - **The frozen scope travels with the pull request.** The task's non-goals

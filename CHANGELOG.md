@@ -40,6 +40,18 @@ content fixes inside existing skills. The current version is in `VERSION`.
   `oh-code-review` and the review gates block now say to run the command
   alone, after the review's result is written out.
 
+- **review-gates: two stops replace the question at the third external
+  return.** When two external returns in a row are about the same criterion or
+  the same kind of finding, the scope owner stops and re-reads that criterion
+  and the method, may move a criterion with an open input into a task of its
+  own and reports that to the person at once, and goes to the person first for
+  any other change of a criterion, an outcome or a non-goal. At the fourth
+  external return, whatever its content, and at every return after it, the
+  person is asked which method continues, as the rule asked before at the
+  third. The numbers behind it: 131 merged pull requests in three repositories
+  took 195 external returns (34 took none, 45 one, 24 two), and the 28 (21%)
+  that took three or more account for 102 of them.
+
 ## [1.51.1] - 2026-12-13
 
 **Before upgrading:** bring the aimem clients to v0.20.0 or later. Unlike
